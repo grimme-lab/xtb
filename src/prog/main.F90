@@ -325,6 +325,11 @@ contains
 
       call env%checkpoint("Reading '"//xcontrol//"' failed")
 
+      if (tblite_backend .and. allocated(set%solvInput%cpxsolvent)) then
+         call env%error("CPCM-X is not available with the tblite library", source)
+      end if
+      call env%checkpoint("Setting up the solvation model failed")
+
       if (.not. set%acc_set) then
          select case (set%runtyp)
          case (p_run_opt, p_run_ohess, p_run_bhess, p_run_metaopt)
