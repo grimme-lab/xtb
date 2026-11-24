@@ -539,11 +539,11 @@ subroutine md(env,mol,chk,calc, &
       if(mdump.gt.screendump-1)then
          if(.not.thermostat)then
             write(*,'(i7,f8.2,F13.5,F9.4,2F6.0,F12.5,4F10.4)') &
-               &   nstep,0.001*nstep*tstep/fstoau,Epav/k,Ekin,Tav/k,T,Epot+Ekin, &
+               &   nstep,0.001*nstep*tstep/fstoau,Epav/max(nstep,1),Ekin,Tav/max(nstep,1),T,Epot+Ekin, &
                &   Edum/k-Epot-Ekin
          else
             write(*,'(i7,f8.2,F13.5,F9.4,2F6.0,F12.5,E14.6)') &
-               &   nstep,0.001*nstep*tstep/fstoau,Epav/k,Ekin,Tav/k,T,Epot+Ekin
+               &   nstep,0.001*nstep*tstep/fstoau,Epav/max(nstep,1),Ekin,Tav/max(nstep,1),T,Epot+Ekin
          endif
          mdump=0
       endif
@@ -704,13 +704,13 @@ subroutine md(env,mol,chk,calc, &
    end if
 
    write(*,*) 'average properties '
-   write(*,*) 'Epot               :',Epav/k
+   write(*,*) 'Epot               :',Epav/max(nstep,1)
    write(*,*) 'Epot (accurate SCC):',ep_prec/k3
-   write(*,*) 'Ekin               :',Ekav/k
-   write(*,*) 'Etot               :',(Ekav+Epav)/k
-   write(*,*) 'T                  :',Tav/k
+   write(*,*) 'Ekin               :',Ekav/max(nstep,1)
+   write(*,*) 'Etot               :',(Ekav+Epav)/max(nstep,1)
+   write(*,*) 'T                  :',Tav/max(nstep,1)
 
-   if (abs(Tav/k-Tinit).gt.0.02*Tinit .and. &
+   if (abs(Tav/max(nstep,1)-Tinit).gt.0.02*Tinit .and. &
       &   k.gt.500 .and. thermostat .and. (.not.equi)) &
       &   write(*,*)'thermostating problem'
 
