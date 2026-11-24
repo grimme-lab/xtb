@@ -325,6 +325,17 @@ contains
 
       call env%checkpoint("Reading '"//xcontrol//"' failed")
 
+      ! Point charge embedding is implemented only for the native xTB calculators
+      if (tblite_backend) then
+         call init_pcem
+         inquire(file=set%pcem_file, exist=exist)
+         if (exist) then
+            call env%error("Point charge embedding (file '"//set%pcem_file// &
+               & "') is not available with the tblite library", source)
+         end if
+      end if
+      call env%checkpoint("Setting up the point charge embedding failed")
+
       if (.not. set%acc_set) then
          select case (set%runtyp)
          case (p_run_opt, p_run_ohess, p_run_bhess, p_run_metaopt)
