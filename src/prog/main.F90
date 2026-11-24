@@ -325,6 +325,16 @@ contains
 
       call env%checkpoint("Reading '"//xcontrol//"' failed")
 
+      if (tblite_backend) then
+         if (set%pr_fod) &
+            & call env%error("FOD analysis ('--fod') is not available with the tblite library", source)
+         if (set%pr_esp) &
+            & call env%error("Electrostatic potential ('--esp') is not available with the tblite library", source)
+         if (set%pr_stm) &
+            & call env%error("STM simulation ('--stm') is not available with the tblite library", source)
+      end if
+      call env%checkpoint("Unavailable properties requested")
+
       if (.not. set%acc_set) then
          select case (set%runtyp)
          case (p_run_opt, p_run_ohess, p_run_bhess, p_run_metaopt)
