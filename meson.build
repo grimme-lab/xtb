@@ -117,7 +117,8 @@ lib_kwargs = {
 
 if get_option('default_library') == 'both'
   # Avoid both_libraries(): Meson >= 1.8 misses .mod deps when linking its static lib.
-  xtb_common = static_library(meson.project_name(), srcs, pic: true, kwargs: lib_kwargs)
+  xtb_common = static_library(meson.project_name(), srcs, objects: gpu_objects, pic: true,
+    kwargs: lib_kwargs)
   xtb_lib = shared_library(
     meson.project_name(),
     objects: xtb_common.extract_all_objects(recursive: true),
@@ -128,6 +129,7 @@ else
   xtb_common = library(
     meson.project_name(),
     srcs,
+    objects: gpu_objects,
     version: meson.project_version(),
     kwargs: lib_kwargs,
   )
