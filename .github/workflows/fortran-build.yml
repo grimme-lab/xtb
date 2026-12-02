@@ -1006,9 +1006,22 @@ jobs:
             done
             test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/bleed" --jq '.object.sha')" = "$GITHUB_SHA"
 
+   # Tests the release asset preparation with mock archives on every push and
+   # pull request, since release-tag itself only runs for pushed v* tags.
+   release-assets-test:
+      runs-on: ubuntu-latest
+      steps:
+         - uses: actions/checkout@v4
+         - run: .github/scripts/test-prepare-release-assets.sh
+
    # Versioned release for a pushed v* tag. The static archives are built with
-   # bleed names, so they are renamed here and the checksums are generated only
-   # after renaming, so each .sha256 names the asset it is published next to.
+   # bleed names; prepare-release-assets.sh renames them and generates the
+   # checksums afterwards, so each .sha256 names the asset it is published next
+   # to (#1529).
+   #
+   # This only prepares and verifies a *draft* release. A maintainer reviews the
+   # assets, writes the release notes and publishes the draft by hand. Once a
+   # release is published, this job refuses to modify it.
    release-tag:
       if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
       runs-on: ubuntu-24.04
@@ -1018,6 +1031,7 @@ jobs:
          group: publish-${{ github.ref_name }}
          cancel-in-progress: false
       needs:
+         - release-assets-test
          - source-dist
          - release-linux-x86_64
          - release-linux-aarch64
@@ -1032,43 +1046,39 @@ jobs:
             pattern: xtb-*
             merge-multiple: true
             path: release-assets
-         - name: Rename to versioned names and calculate checksums
-           working-directory: release-assets
+         - name: Stage versioned archives and checksums
            run: |
-            version="${GITHUB_REF_NAME#v}"
-            # The meson dist tarball is named after meson.build's version, which must match the tag
-            test -s "xtb-${version}.tar.xz"
-            mv "xtb-${version}.tar.xz" "xtb-${version}-source.tar.xz"
-            for suffix in \
-              linux-x86_64-ifx-mkl.tar.xz \
-              linux-aarch64-openblas.tar.xz \
-              macos-arm64-openblas.tar.xz \
-              macos-x86_64-openblas.tar.xz \
-              windows-x86_64-openblas.zip; do
-              test -s "xtb-bleed-${suffix}"
-              mv "xtb-bleed-${suffix}" "xtb-${version}-${suffix}"
-            done
-            for archive in "xtb-${version}-"*; do
-              sha256sum "$archive" > "$archive.sha256"
-            done
-            test "$(ls ./*.sha256 | wc -l)" = 6
-            if grep bleed ./*.sha256; then exit 1; fi
-            sha256sum -c ./*.sha256
-         - name: Upload assets to the tagged release
-           working-directory: release-assets
+            .github/scripts/prepare-release-assets.sh \
+              "${GITHUB_REF_NAME#v}" release-assets release-dist
+         - name: Upload assets to the draft release
+           working-directory: release-dist
            run: |
-            if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            set -euo pipefail
+            if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+              is_draft="$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft')"
+              if [ "$is_draft" != "true" ]; then
+                echo "Refusing to modify the published release $GITHUB_REF_NAME" >&2
+                exit 1
+              fi
+            else
               gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
                 --title "xtb ${GITHUB_REF_NAME#v}" \
                 --notes "Static release from $GITHUB_SHA. CI: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             fi
-            gh release upload "$GITHUB_REF_NAME" ./*.tar.xz ./*.zip ./*.sha256 --clobber
+            # release-dist holds exactly the six archives and their checksums;
+            # --clobber only ever replaces assets of the unpublished draft
+            assets=(./*)
+            test "${#assets[@]}" -eq 12
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
          - name: Download every published archive and verify SHA256
            run: |
+            set -euo pipefail
             mkdir published
             gh release download "$GITHUB_REF_NAME" --dir published --pattern 'xtb-*'
-            cd published
-            for checksum in "$GITHUB_WORKSPACE"/release-assets/*.sha256; do
-              cmp "$checksum" "$(basename "$checksum")"
+            for asset in release-dist/*; do
+              cmp "$asset" "published/$(basename "$asset")"
             done
-            sha256sum -c ./*.sha256
+            cd published
+            for checksum in "$GITHUB_WORKSPACE"/release-dist/*.sha256; do
+              sha256sum -c "$(basename "$checksum")"
+            done
