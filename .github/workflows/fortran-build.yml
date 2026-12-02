@@ -1050,6 +1050,14 @@ jobs:
            run: |
             .github/scripts/prepare-release-assets.sh \
               "${GITHUB_REF_NAME#v}" release-assets release-dist
+         - name: Require the tag to still point at the built commit
+           run: |
+            set -euo pipefail
+            tagged="$(.github/scripts/resolve-tag-commit.sh "$GITHUB_REF_NAME")"
+            if [ "$tagged" != "$GITHUB_SHA" ]; then
+              echo "Tag $GITHUB_REF_NAME moved to $tagged, but $GITHUB_SHA was built" >&2
+              exit 1
+            fi
          - name: Upload assets to the draft release
            working-directory: release-dist
            run: |
@@ -1070,15 +1078,32 @@ jobs:
             assets=(./*)
             test "${#assets[@]}" -eq 12
             gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
-         - name: Download every published archive and verify SHA256
+         - name: Download draft release assets and verify SHA256
            run: |
             set -euo pipefail
-            mkdir published
-            gh release download "$GITHUB_REF_NAME" --dir published --pattern 'xtb-*'
+            mkdir downloaded
+            gh release download "$GITHUB_REF_NAME" --dir downloaded --pattern 'xtb-*'
             for asset in release-dist/*; do
-              cmp "$asset" "published/$(basename "$asset")"
+              cmp "$asset" "downloaded/$(basename "$asset")"
             done
-            cd published
-            for checksum in "$GITHUB_WORKSPACE"/release-dist/*.sha256; do
-              sha256sum -c "$(basename "$checksum")"
-            done
+            (
+              cd downloaded
+              for checksum in "$GITHUB_WORKSPACE"/release-dist/*.sha256; do
+                sha256sum -c "$(basename "$checksum")"
+              done
+            )
+            # Other assets on the draft are not deleted, since maintainers may
+            # attach documents on purpose, but they are reported for review
+            remote="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')"
+            extra="$(comm -13 <(ls release-dist | LC_ALL=C sort) <(echo "$remote" | LC_ALL=C sort))"
+            if [ -n "$extra" ]; then
+              echo "::warning title=Unexpected release assets::Draft $GITHUB_REF_NAME also holds assets not built by this run, check before publishing: $(echo $extra)"
+            fi
+         - name: Require the tag to still point at the built commit
+           run: |
+            set -euo pipefail
+            tagged="$(.github/scripts/resolve-tag-commit.sh "$GITHUB_REF_NAME")"
+            if [ "$tagged" != "$GITHUB_SHA" ]; then
+              echo "Tag $GITHUB_REF_NAME moved to $tagged during the run, but $GITHUB_SHA was built" >&2
+              exit 1
+            fi
