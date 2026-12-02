@@ -200,12 +200,14 @@ endif
 if install_modules
   meson.add_install_script(
     python, '-c',
-    'import glob, os, shutil, sys; '
-    + 'dst = os.path.join(os.environ["MESON_INSTALL_DESTDIR_PREFIX"], sys.argv[2].lstrip("/\\\\")); '
+    'import glob, os, pathlib, shutil, sys; '
+    + 'dst = pathlib.PurePath(sys.argv[2]); '
+    + 'destdir = os.environ.get("DESTDIR"); '
+    + 'dst = pathlib.PurePath(destdir, *dst.parts[1:]) if destdir else dst; '
     + 'os.makedirs(dst, exist_ok=True); '
     + '[shutil.copy2(f, dst) for f in glob.glob(os.path.join(sys.argv[1], "*.mod"))]',
     '@0@.p'.format(xtb_common.full_path()),
-    get_option('includedir'),
+    get_option('prefix') / get_option('includedir'),
   )
 endif
 

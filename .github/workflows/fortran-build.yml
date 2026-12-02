@@ -154,7 +154,7 @@ jobs:
             os: [ubuntu-26.04]
             fc: [gfortran-15]
             cc: [gcc-15]
-            meson_version: ['0.62.0', '1.9.*']
+            meson_version: ['0.62.0', '1.8.1', '1.9.*']
       steps:
          - name: Checkout code
            uses: actions/checkout@v4
@@ -171,7 +171,7 @@ jobs:
            run: pip3 install "meson==${{ matrix.meson_version }}" ninja cmake
          - name: Configure build
            run: >
-            meson setup ${{ env.BUILD_DIR }} --buildtype=debug --warnlevel=0 ${{ env.MESON_ARGS }}
+            meson setup ${{ env.BUILD_DIR }} --buildtype=debug --warnlevel=0 --libdir=lib -Dinstall_modules=true ${{ env.MESON_ARGS }}
            env:
             FC: ${{ matrix.fc }}
             CC: ${{ matrix.cc }}
@@ -182,6 +182,36 @@ jobs:
            run: meson test -C ${{ env.BUILD_DIR }} --print-errorlogs --no-rebuild -t 120 --suite xtb
            env:
             OMP_NUM_THREADS: 2,1
+         - name: Install project
+           run: meson install -C ${{ env.BUILD_DIR }} --no-rebuild --destdir "$PWD/_destdir"
+         - name: Test installed Fortran modules
+           run: |
+            prefix="$PWD/_destdir/usr/local"
+            test -f "$prefix/include/xtb_type_molecule.mod"
+            mkdir _install_test
+            cd _install_test
+            cat > install_test.f90 <<'EOF'
+            program install_test
+               use xtb_mctc_accuracy, only : wp
+               use xtb_type_molecule, only : TMolecule, init
+               implicit none
+               type(TMolecule) :: mol
+               call init(mol, [8, 1, 1], reshape([ &
+                  & 0.0_wp, 0.0_wp, 0.0_wp, &
+                  & 0.0_wp, 1.4_wp, 1.1_wp, &
+                  & 0.0_wp, -1.4_wp, 1.1_wp], [3, 3]))
+               if (mol%n /= 3) error stop "unexpected number of atoms"
+            end program install_test
+            EOF
+            ${{ matrix.fc }} install_test.f90 -I"$prefix/include" -L"$prefix/lib" -lxtb -o install_test
+            LD_LIBRARY_PATH="$prefix/lib" ./install_test
+         - name: Test Fortran module install with absolute includedir
+           run: |
+            meson configure ${{ env.BUILD_DIR }} --prefix="$PWD/_prefix" --includedir="$PWD/_include"
+            meson install -C ${{ env.BUILD_DIR }}
+            test -f "$PWD/_include/xtb_type_molecule.mod"
+            meson install -C ${{ env.BUILD_DIR }} --no-rebuild --destdir "$PWD/_destdir_abs"
+            test -f "$PWD/_destdir_abs$PWD/_include/xtb_type_molecule.mod"
 
    xtb-lightweight-cmake-build:
       runs-on: ${{ matrix.os }}
