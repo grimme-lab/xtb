@@ -115,10 +115,11 @@ subroutine relax_pbc(self, env, mol, chk, calc, filter, &
   type(TRestart) :: chk_prev
   real(wp) :: det_prev, det_curr
   integer :: iback
-  logical :: reset_history, finite_sp
+  logical :: reset_history, finite_sp, reject_step, sd_step
   
   fail = .false.
   converged = .false.
+  sd_step = .false.
   iter = 0
   if (present(iter_needed)) iter_needed = 0
   nvar = filter%get_dimension()
@@ -162,6 +163,7 @@ subroutine relax_pbc(self, env, mol, chk, calc, filter, &
     elast = val
     restart=.true.
     reset_history = .false.
+    reject_step = .false.
 
     backtrack: do iback = 0, default_max_backtrack
       mol%xyz = xyz_prev
@@ -220,7 +222,12 @@ subroutine relax_pbc(self, env, mol, chk, calc, filter, &
           displ(:) = default_backtrack_scale * displ
           cycle backtrack
         end if
-        reset_history = .true.
+        if (sd_step .or. .not. any(abs(displ) > 0.0_wp)) then
+          fail = .true.
+        else
+          reject_step = .true.
+        end if
+        exit backtrack
       end if
 
       exit backtrack
@@ -238,6 +245,26 @@ subroutine relax_pbc(self, env, mol, chk, calc, filter, &
       sigma = sigma_prev
       call env%error('Trial step failed, aborting...', source)
       return
+    end if
+
+    if (reject_step) then
+      mol%xyz = xyz_prev
+      mol%lattice = latt_prev
+      call chk%copy(chk_prev)
+      energy = energy_prev
+      egap = egap_prev
+      gradient = gradient_prev
+      sigma = sigma_prev
+      val = elast
+      gcurr(:) = glast
+      call self%reset()
+      call self%step(val, gcurr, glast, displ, step)
+      sd_step = .true.
+      if (printlevel > 1) then
+        write(env%unit, '(a)') &
+           & " * trial step rejected, resetting L-BFGS history"
+      end if
+      cycle optLoop
     end if
 
     if (iback > 0 .and. printlevel > 1) then
@@ -293,6 +320,7 @@ subroutine relax_pbc(self, env, mol, chk, calc, filter, &
     ! perform LBFGS step
     if (reset_history) call self%reset()
     call self%step(val, gcurr, glast, displ, step)
+    sd_step = (step == 1) .or. reset_history
 
   end do optLoop
   ! end of optimization loop
