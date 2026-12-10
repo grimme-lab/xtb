@@ -15,7 +15,9 @@
 ! along with ancopt.  If not, see <https://www.gnu.org/licenses/>.
 
 module xtb_pbc_optimizer_driver
+   use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
    use xtb_mctc_accuracy, only : wp!, error_type, fatal_error
+   use xtb_mctc_math, only : matDet3x3
    use xtb_type_molecule, only : TMolecule
    use xtb_type_calculator
    use xtb_type_environment, only : TEnvironment
@@ -27,10 +29,27 @@ module xtb_pbc_optimizer_driver
    implicit none
    private
 
-    public :: relax_pbc
+   public :: relax_pbc
+
+   !> Default maximum number of trial-step reductions per optimization cycle
+   integer, parameter :: default_max_backtrack = 8
+
+   !> Default multiplicative factor applied to the trial step on each backtrack
+   real(wp), parameter :: default_backtrack_scale = 0.5_wp
+
+   !> Default allowed single-step energy increase (in Eh) before backtracking
+   real(wp), parameter :: default_e_backtrack = 1.0e-2_wp
+
+   !> Default minimum allowed unit-cell volume ratio |V_trial / V_prev| in one
+   !> lattice relaxation step to guard against cell collapse
+   real(wp), parameter :: default_min_vol_ratio = 0.5_wp
+
+   !> Default maximum allowed unit-cell volume ratio |V_trial / V_prev| in one
+   !> lattice relaxation step to guard against unphysical cell expansion
+   real(wp), parameter :: default_max_vol_ratio = 2.0_wp
 
 
- contains
+contains
 
 
 !> Driver for performing geometry optimization
@@ -93,9 +112,14 @@ subroutine relax_pbc(self, env, mol, chk, calc, filter, &
   real(wp) :: emin_global, xyz_emin(3,mol%n), latt_emin(3,3)
   real(wp) :: xyz_prev(3,mol%n), latt_prev(3,3)
   real(wp) :: energy_prev, egap_prev, gradient_prev(3,mol%n), sigma_prev(3,3)
+  type(TRestart) :: chk_prev
+  real(wp) :: det_prev, det_curr
+  integer :: iback
+  logical :: reset_history, finite_sp, reject_step, sd_step
   
   fail = .false.
   converged = .false.
+  sd_step = .false.
   iter = 0
   if (present(iter_needed)) iter_needed = 0
   nvar = filter%get_dimension()
@@ -131,33 +155,126 @@ subroutine relax_pbc(self, env, mol, chk, calc, filter, &
     egap_prev = egap
     gradient_prev = gradient
     sigma_prev = sigma
-    call filter%transform_structure(mol, displ) ! original
-
-    dnorm = norm2(displ)
-    damax = maxval(abs(gcurr))
-    dconv = dnorm/nvar < dthr
+    if (step > 1) call chk_prev%copy(chk)
+    det_prev = 0.0_wp
+    if (filter%optcell) det_prev = matDet3x3(latt_prev)
 
     glast(:) = gcurr
     elast = val
     restart=.true.
+    reset_history = .false.
+    reject_step = .false.
 
-    call calc%singlepoint(env, mol, chk, printlevel-1, restart, &
-         & energy, gradient, sigma, egap, results)
+    backtrack: do iback = 0, default_max_backtrack
+      mol%xyz = xyz_prev
+      mol%lattice = latt_prev
+      call filter%transform_structure(mol, displ)
 
-    call env%check(exitRun)
-    if (exitRun) then
-      fail = .true.
+      if (step > 1 .and. filter%optcell .and. abs(det_prev) > 0.0_wp) then
+        det_curr = matDet3x3(mol%lattice)
+        if (det_curr * det_prev <= 0.0_wp .or. &
+              & abs(det_curr) < default_min_vol_ratio * abs(det_prev) .or. &
+              & abs(det_curr) > default_max_vol_ratio * abs(det_prev)) then
+          if (iback < default_max_backtrack) then
+            displ(:) = default_backtrack_scale * displ
+            reset_history = .true.
+            cycle backtrack
+          end if
+          fail = .true.
+          exit backtrack
+        end if
+      end if
+
+      if (iback > 0) call chk%copy(chk_prev)
+
+      call calc%singlepoint(env, mol, chk, printlevel-1, restart, &
+           & energy, gradient, sigma, egap, results)
+
+      call env%check(exitRun)
+      if (exitRun) then
+        if (step > 1 .and. iback < default_max_backtrack .and. .not. env%strict &
+              & .and. any(abs(displ) > 0.0_wp)) then
+          call env%rescue( &
+             & 'Single point failed on trial step, reducing step size', source)
+          displ(:) = default_backtrack_scale * displ
+          reset_history = .true.
+          cycle backtrack
+        end if
+        fail = .true.
+        exit backtrack
+      end if
+
+      finite_sp = ieee_is_finite(energy) .and. all(ieee_is_finite(gradient)) &
+         & .and. all(ieee_is_finite(sigma))
+      if (.not. finite_sp) then
+        if (step > 1 .and. iback < default_max_backtrack &
+              & .and. any(abs(displ) > 0.0_wp)) then
+          displ(:) = default_backtrack_scale * displ
+          reset_history = .true.
+          cycle backtrack
+        end if
+        fail = .true.
+        exit backtrack
+      end if
+
+      if (step > 1 .and. energy > elast + default_e_backtrack) then
+        if (iback < default_max_backtrack .and. any(abs(displ) > 0.0_wp)) then
+          displ(:) = default_backtrack_scale * displ
+          cycle backtrack
+        end if
+        if (sd_step .or. .not. any(abs(displ) > 0.0_wp)) then
+          fail = .true.
+        else
+          reject_step = .true.
+        end if
+        exit backtrack
+      end if
+
+      exit backtrack
+    end do backtrack
+
+    if (fail) then
       close(133)
       mol%xyz = xyz_prev
       mol%lattice = latt_prev
       call mol%update(wrap=.false.)
+      if (step > 1) call chk%copy(chk_prev)
       energy = energy_prev
       egap = egap_prev
       gradient = gradient_prev
       sigma = sigma_prev
-      call env%error('Single point calculation failed, aborting...', source)
+      call env%error('Trial step failed, aborting...', source)
       return
-    endif
+    end if
+
+    if (reject_step) then
+      mol%xyz = xyz_prev
+      mol%lattice = latt_prev
+      call chk%copy(chk_prev)
+      energy = energy_prev
+      egap = egap_prev
+      gradient = gradient_prev
+      sigma = sigma_prev
+      val = elast
+      gcurr(:) = glast
+      call self%reset()
+      call self%step(val, gcurr, glast, displ, step)
+      sd_step = .true.
+      if (printlevel > 1) then
+        write(env%unit, '(a)') &
+           & " * trial step rejected, resetting L-BFGS history"
+      end if
+      cycle optLoop
+    end if
+
+    if (iback > 0 .and. printlevel > 1) then
+      write(env%unit, '(a,i0,a)') &
+         & " * trial step reduced after ", iback, " backtrack(s)"
+    end if
+
+    dnorm = norm2(displ)
+    damax = maxval(abs(displ))
+    dconv = dnorm/nvar < dthr
 
     iter = step
     if (present(iter_needed)) iter_needed = iter
@@ -180,7 +297,7 @@ subroutine relax_pbc(self, env, mol, chk, calc, filter, &
     gnorm = norm2(gcurr)
     gamax = maxval(abs(gcurr))
     gconv = gnorm/nvar < gthr
-    converged = econv .and. gconv .and. dconv
+    converged = (iback == 0) .and. econv .and. gconv .and. dconv
     cvol=dot_product(mol%lattice(:,1), cross_product( &
                    & mol%lattice(:,2), mol%lattice(:,3)))/6.748334606_wp !in a0 now
 
@@ -201,7 +318,9 @@ subroutine relax_pbc(self, env, mol, chk, calc, filter, &
     if (converged) exit
 
     ! perform LBFGS step
+    if (reset_history) call self%reset()
     call self%step(val, gcurr, glast, displ, step)
+    sd_step = (step == 1) .or. reset_history
 
   end do optLoop
   ! end of optimization loop

@@ -27,6 +27,11 @@ module test_optimizer
       & newWavefunction
    use xtb_setparam, only : p_olev_normal
    use xtb_optimizer, only : ancopt
+   use xtb_pbc_optimizer_driver, only : relax_pbc
+   use xtb_pbc_optimizer_filter_cart, only : cartesian_filter, &
+      & new_cartesian_filter
+   use xtb_pbc_optimizer_lbfgs, only : lbfgs_input, lbfgs_optimizer, &
+      & new_lbfgs_optimizer
    use xtb_relaxation_engine, only : fire, l_ancopt
    use xtb_fixparam, only : fixset
    use xtb_type_data, only : scc_results
@@ -34,6 +39,9 @@ module test_optimizer
    private
 
    public :: collect_optimizer
+
+   !> Tight tolerance for exact algebraic comparisons
+   real(wp), parameter :: thr = 1.0e3_wp * epsilon(1.0_wp)
 
 contains
 
@@ -54,7 +62,9 @@ subroutine collect_optimizer(testsuite)
       new_unittest("fixed-atom-periodic-ancopt", test_fixed_atom_periodic_ancopt), &
       new_unittest("fixed-atom-periodic-l-ancopt", &
       & test_fixed_atom_periodic_l_ancopt), &
-      new_unittest("all-fixed-periodic-fire", test_all_fixed_periodic_fire) &
+      new_unittest("all-fixed-periodic-fire", test_all_fixed_periodic_fire), &
+      new_unittest("pbc-lbfgs-step", test_pbc_lbfgs_step), &
+      new_unittest("pbc-lbfgs-cell-relax", test_pbc_lbfgs_cell_relax) &
       ]
 
 end subroutine collect_optimizer
@@ -507,5 +517,109 @@ subroutine check_fixed_atom_periodic_result(error, env, fail, gradient)
       call test_failed(error, "Gradient of the free atoms is not converged")
    end if
 end subroutine check_fixed_atom_periodic_result
+
+
+!> Verify L-BFGS two-loop wrap-around, negative-curvature skipping, and step cap
+subroutine test_pbc_lbfgs_step(error)
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   real(wp), parameter :: amat(3, 3) = reshape([ &
+      & 2.0_wp, 0.3_wp, 0.1_wp, &
+      & 0.3_wp, 3.5_wp, 0.4_wp, &
+      & 0.1_wp, 0.4_wp, 1.2_wp], [3, 3])
+   type(TEnvironment) :: env
+   type(TMolecule) :: mol
+   type(cartesian_filter) :: filter
+   type(lbfgs_optimizer) :: opt
+   real(wp) :: xvec(3), gcurr(3), glast(3), displ(3), slast(3), ylast(3), gneg(3)
+   integer :: istep
+
+   call init(env)
+   call init(mol, ["H"], reshape([0.0_wp, 0.0_wp, 0.0_wp], [3, 1]))
+   call new_cartesian_filter(filter, mol, optcell=.false.)
+   call new_lbfgs_optimizer(opt, env, &
+      & lbfgs_input(memory=2, max_step=100.0_wp), filter)
+
+   ! Fill beyond memory = 2 so the circular buffer wraps (iter = 3)
+   xvec(:) = [1.0_wp, -0.8_wp, 0.6_wp]
+   glast(:) = 0.0_wp
+   displ(:) = 0.0_wp
+   do istep = 1, 4
+      gcurr(:) = matmul(amat, xvec)
+      slast(:) = displ
+      ylast(:) = gcurr - glast
+      call opt%step(0.0_wp, gcurr, glast, displ, istep)
+      glast(:) = gcurr
+      xvec(:) = xvec + displ
+   end do
+
+   ! Secant equation H_k * y_k = s_k holds only if newest pair runs last
+   displ(:) = 0.0_wp
+   call opt%step(0.0_wp, ylast, glast, displ, 5)
+   call check(error, maxval(abs(displ + slast)), 0.0_wp, thr=thr)
+   if (allocated(error)) return
+
+   ! Negative curvature at cycle > 50 is skipped and keeps a bounded descent step
+   opt%max_step = 0.2_wp
+   displ(:) = [0.2_wp, 0.0_wp, 0.0_wp]
+   gneg(:) = gcurr + [-1.0e-4_wp, 0.0_wp, 0.0_wp]
+   call opt%step(0.0_wp, gneg, gcurr, displ, 244)
+   call check(error, opt%iter, 3)
+   if (allocated(error)) return
+
+   call check(error, dot_product(gneg, displ) < 0.0_wp, .true.)
+   if (allocated(error)) return
+
+   call check(error, maxval(abs(displ)) <= 0.2_wp + thr, .true.)
+   if (allocated(error)) return
+
+   ! Reset clears history; oversized gradient scales uniformly to max_step
+   call opt%reset()
+   call opt%step(0.0_wp, [5.0_wp, -2.0_wp, 1.0_wp], gneg, displ, 245)
+   call check(error, maxval(abs(displ - [-0.2_wp, 0.08_wp, -0.04_wp])), &
+      & 0.0_wp, thr=thr)
+end subroutine test_pbc_lbfgs_step
+
+
+!> Verify joint coordinate and cell relaxation of strained CaF2 with relax_pbc
+subroutine test_pbc_lbfgs_cell_relax(error)
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   type(TEnvironment) :: env
+   type(TMolecule) :: mol
+   type(TRestart) :: chk
+   type(TxTBCalculator) :: calc
+   type(cartesian_filter) :: filter
+   type(lbfgs_optimizer) :: opt
+   real(wp) :: energy, energy0, egap, gradient(3, 3), sigma(3, 3), lattice0(3, 3)
+   logical :: fail, exit_run
+
+   call setup_strained_caf2(env, mol, chk, calc, energy, egap, gradient, sigma)
+   call fixset%deallocate
+   lattice0(:, :) = mol%lattice
+   energy0 = energy
+
+   call new_cartesian_filter(filter, mol, optcell=.true.)
+   call new_lbfgs_optimizer(opt, env, lbfgs_input(), filter)
+   call relax_pbc(opt, env, mol, chk, calc, filter, p_olev_normal, 100, &
+      & energy, egap, gradient, sigma, 0, fail)
+   call delete_file("xtboptlog.cif")
+   call delete_file("xtbopt_emin.coord")
+
+   call env%check(exit_run)
+   call check(error, .not. exit_run)
+   if (allocated(error)) return
+
+   call check(error, .not. fail)
+   if (allocated(error)) return
+
+   call check(error, maxval(abs(mol%lattice - lattice0)) > 1.0e-4_wp, .true.)
+   if (allocated(error)) return
+
+   call check(error, energy < energy0, .true.)
+end subroutine test_pbc_lbfgs_cell_relax
+
 
 end module test_optimizer
