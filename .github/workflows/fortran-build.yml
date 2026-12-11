@@ -1036,3 +1036,105 @@ jobs:
               sha256sum -c "$(basename "$checksum")"
             done
             test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/bleed" --jq '.object.sha')" = "$GITHUB_SHA"
+
+   # Tests the release asset preparation with mock archives on every push and
+   # pull request, since release-tag itself only runs for pushed v* tags.
+   release-assets-test:
+      runs-on: ubuntu-latest
+      steps:
+         - uses: actions/checkout@v4
+         - run: .github/scripts/test-prepare-release-assets.sh
+
+   # Versioned release for a pushed v* tag. The static archives are built with
+   # bleed names; prepare-release-assets.sh renames them and generates the
+   # checksums afterwards, so each .sha256 names the asset it is published next
+   # to (#1529).
+   #
+   # This only prepares and verifies a *draft* release. A maintainer reviews the
+   # assets, writes the release notes and publishes the draft by hand. Once a
+   # release is published, this job refuses to modify it.
+   release-tag:
+      if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+      runs-on: ubuntu-24.04
+      permissions:
+         contents: write
+      concurrency:
+         group: publish-${{ github.ref_name }}
+         cancel-in-progress: false
+      needs:
+         - release-assets-test
+         - source-dist
+         - release-linux-x86_64
+         - release-linux-aarch64
+         - release-macos
+         - release-windows-x86_64
+      env:
+         GH_TOKEN: ${{ github.token }}
+      steps:
+         - uses: actions/checkout@v4
+         - uses: actions/download-artifact@v4
+           with:
+            pattern: xtb-*
+            merge-multiple: true
+            path: release-assets
+         - name: Stage versioned archives and checksums
+           run: |
+            .github/scripts/prepare-release-assets.sh \
+              "${GITHUB_REF_NAME#v}" release-assets release-dist
+         - name: Require the tag to still point at the built commit
+           run: |
+            set -euo pipefail
+            tagged="$(.github/scripts/resolve-tag-commit.sh "$GITHUB_REF_NAME")"
+            if [ "$tagged" != "$GITHUB_SHA" ]; then
+              echo "Tag $GITHUB_REF_NAME moved to $tagged, but $GITHUB_SHA was built" >&2
+              exit 1
+            fi
+         - name: Upload assets to the draft release
+           working-directory: release-dist
+           run: |
+            set -euo pipefail
+            if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+              is_draft="$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft')"
+              if [ "$is_draft" != "true" ]; then
+                echo "Refusing to modify the published release $GITHUB_REF_NAME" >&2
+                exit 1
+              fi
+            else
+              gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+                --title "xtb ${GITHUB_REF_NAME#v}" \
+                --notes "Static release from $GITHUB_SHA. CI: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            fi
+            # release-dist holds exactly the six archives and their checksums;
+            # --clobber only ever replaces assets of the unpublished draft
+            assets=(./*)
+            test "${#assets[@]}" -eq 12
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+         - name: Download draft release assets and verify SHA256
+           run: |
+            set -euo pipefail
+            mkdir downloaded
+            gh release download "$GITHUB_REF_NAME" --dir downloaded --pattern 'xtb-*'
+            for asset in release-dist/*; do
+              cmp "$asset" "downloaded/$(basename "$asset")"
+            done
+            (
+              cd downloaded
+              for checksum in "$GITHUB_WORKSPACE"/release-dist/*.sha256; do
+                sha256sum -c "$(basename "$checksum")"
+              done
+            )
+            # Other assets on the draft are not deleted, since maintainers may
+            # attach documents on purpose, but they are reported for review
+            remote="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')"
+            extra="$(comm -13 <(ls release-dist | LC_ALL=C sort) <(echo "$remote" | LC_ALL=C sort))"
+            if [ -n "$extra" ]; then
+              echo "::warning title=Unexpected release assets::Draft $GITHUB_REF_NAME also holds assets not built by this run, check before publishing: $(echo $extra)"
+            fi
+         - name: Require the tag to still point at the built commit
+           run: |
+            set -euo pipefail
+            tagged="$(.github/scripts/resolve-tag-commit.sh "$GITHUB_REF_NAME")"
+            if [ "$tagged" != "$GITHUB_SHA" ]; then
+              echo "Tag $GITHUB_REF_NAME moved to $tagged during the run, but $GITHUB_SHA was built" >&2
+              exit 1
+            fi
