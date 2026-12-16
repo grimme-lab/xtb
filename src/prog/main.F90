@@ -325,6 +325,9 @@ contains
 
       call env%checkpoint("Reading '"//xcontrol//"' failed")
 
+      tblite%etemp = set%etemp
+      tblite%max_iter = set%maxscciter
+
       if (.not. set%acc_set) then
          select case (set%runtyp)
          case (p_run_opt, p_run_ohess, p_run_bhess, p_run_metaopt)
