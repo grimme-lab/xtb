@@ -80,7 +80,9 @@ subroutine collect_hessian(testsuite)
       new_unittest("fixed_linear_projection", test_fixed_linear_projection), &
       new_unittest("fixed_packed_projection", test_fixed_packed_projection), &
       new_unittest("fixed_collinear_projection", test_fixed_collinear_projection), &
-      new_unittest("fixed_periodic_projection", test_fixed_periodic_projection) &
+      new_unittest("fixed_periodic_projection", test_fixed_periodic_projection), &
+      new_unittest("sph_units", test_sph_units), &
+      new_unittest("sph_gfn2", test_sph_gfn2) &
       ]
 
 end subroutine collect_hessian
@@ -317,6 +319,128 @@ subroutine test_gfn2_hessian(error)
    end do
 
 end subroutine test_gfn2_hessian
+
+!> The bias correction of the single-point Hessian must not depend on the mass unit of the
+!> Hessian. Reference: the SPH formula, evaluated independently with the force constants per amu.
+subroutine test_sph_units(error)
+   use xtb_mctc_convert, only : amutoau
+   use xtb_hessian, only : rescale_freq
+   type(error_type), allocatable, intent(out) :: error
+   integer, parameter :: n = 3
+   real(wp), parameter :: thr = 1.0e-10_wp
+   !> Force constants per amu: 100 cm-1 soft mode, stiffer mode, very soft mode with strong bias
+   real(wp), parameter :: fc(n) = [4.0e-4_wp, 1.0e-2_wp, 2.0e-5_wp]
+   real(wp), parameter :: bias(n) = [8.0e-4_wp, 2.0e-3_wp, 4.0e-4_wp]
+   real(wp), parameter :: scal_ref(n) = &
+      & [0.592632501848966_wp, 0.894339083115055_wp, 0.500736920075646_wp]
+
+   real(wp) :: htb(n, n), hbias(n, n), modes(n, n), eig(n), fc_tb(n), fc_bias(n), scal(n)
+   integer :: i
+
+   htb = 0.0_wp
+   hbias = 0.0_wp
+   modes = 0.0_wp
+   do i = 1, n
+      htb(i, i) = fc(i)
+      hbias(i, i) = bias(i)
+      modes(i, i) = 1.0_wp
+   end do
+   eig = fc + bias
+
+   ! amu, as in xtb thermo
+   call rescale_freq(n, 1.0_wp, htb, modes, hbias, eig, fc_tb, fc_bias, scal)
+   do i = 1, n
+      call check(error, scal(i), scal_ref(i), thr=thr)
+      if (allocated(error)) return
+   end do
+
+   ! atomic units, as in numhess
+   call rescale_freq(n, amutoau, htb/amutoau, modes, hbias/amutoau, eig/amutoau, &
+      & fc_tb, fc_bias, scal)
+   do i = 1, n
+      call check(error, scal(i), scal_ref(i), thr=thr)
+      if (allocated(error)) return
+   end do
+
+end subroutine test_sph_units
+
+!> --bhess end to end: with a strong RMSD bias the corrected frequencies must come back to
+!> those of the unbiased Hessian at the same geometry.
+subroutine test_sph_gfn2(error)
+   use xtb_mctc_convert, only : autoamu
+   use mctcpar_atomic_masses, only : atomic_mass
+   use xtb_fixparam, only : metaset
+   use xtb_hessian, only : numhess
+   use xtb_setparam, only : set, p_run_hess, p_run_bhess
+   use xtb_splitparam, only : atmass
+   type(error_type), allocatable, intent(out) :: error
+   integer, parameter :: nat = 3
+   character(len=*), parameter :: sym(nat) = ["O", "H", "H"]
+   real(wp), parameter :: xyz(3, nat) = reshape([&
+      & 0.00000000000000_wp,   -0.00000000077760_wp,    0.18829790750029_wp, &
+      & 0.00000000000000_wp,    1.45987612440076_wp,   -0.88615189669760_wp, &
+      &-0.00000000000000_wp,   -1.45987612362316_wp,   -0.88615189608629_wp],&
+      & shape(xyz))
+
+   real(wp) :: plain(3*nat), corrected(3*nat), raw(3*nat)
+   integer :: i, runtyp
+
+   runtyp = set%runtyp
+   atmass = [atomic_mass(8), atomic_mass(1), atomic_mass(1)] * autoamu
+
+   set%runtyp = p_run_hess
+   call frequencies(plain)
+
+   call metaset%allocate(nat, 1)
+   metaset%nstruc = 1
+   metaset%factor = -0.4_wp
+   metaset%width = 1.0_wp
+   ! Slightly off the geometry of the Hessian: the RMSD gradient is undefined at RMSD zero
+   metaset%xyz(:, :, 1) = xyz
+   metaset%xyz(2, 2, 1) = xyz(2, 2) + 0.01_wp
+
+   ! The same biased Hessian without the correction: the bias must be a real test
+   call frequencies(raw)
+   set%runtyp = p_run_bhess
+   call frequencies(corrected)
+
+   call metaset%deallocate
+   metaset%nstruc = 0
+   set%runtyp = runtyp
+   deallocate(atmass)
+   call delete_file('hessian')
+   call delete_file('hessian_sph')
+
+   do i = 7, 3*nat
+      if (raw(i) < 1.05_wp*plain(i)) then
+         call test_failed(error, "RMSD bias too weak to test its removal")
+         return
+      end if
+      ! The SPH formula overcorrects by up to 27 % of the shift (alp1 = 1.27)
+      call check(error, corrected(i), plain(i), thr=0.4_wp*(raw(i) - plain(i)))
+      if (allocated(error)) return
+   end do
+
+contains
+
+   subroutine frequencies(freq)
+      real(wp), intent(out) :: freq(:)
+      type(TMolecule) :: mol
+      type(TRestart) :: chk
+      type(TEnvironment) :: env
+      type(TxTBCalculator) :: calc
+      type(freq_results) :: fres
+      real(wp) :: gap, energy, gradient(3, nat), sigma(3, 3)
+
+      call init(env)
+      call init(mol, sym, xyz)
+      call newXTBCalculator(env, mol, calc, method=2)
+      call newWavefunction(env, mol, calc, chk)
+      call numhess(env, mol, chk, calc, gap, 300.0_wp, 250, energy, gradient, sigma, fres)
+      freq = fres%freq
+   end subroutine frequencies
+
+end subroutine test_sph_gfn2
 
 !> Pins the GFN1 O1NumHess (ODLR) Hessian of water and its final error
 !> estimate against the reference values below.
