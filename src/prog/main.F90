@@ -325,6 +325,16 @@ contains
 
       call env%checkpoint("Reading '"//xcontrol//"' failed")
 
+      if (tblite_backend) then
+         if (set%pr_fod) &
+            & call env%error("FOD analysis ('--fod') is not available with the tblite library", source)
+         if (set%pr_esp) &
+            & call env%error("Electrostatic potential ('--esp') is not available with the tblite library", source)
+         if (set%pr_stm) &
+            & call env%error("STM simulation ('--stm') is not available with the tblite library", source)
+      end if
+      call env%checkpoint("Unavailable properties requested")
+
       ! Point charge embedding is implemented only for the native xTB calculators
       if (tblite_backend) then
          call init_pcem
