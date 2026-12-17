@@ -36,6 +36,7 @@ subroutine collect_gfn2(testsuite)
       new_unittest("gbsa", test_gfn2gbsa_api), &
       new_unittest("salt", test_gfn2salt_api), &
       new_unittest("born-asymmetric-overlap", test_born_asymmetric_overlap), &
+      new_unittest("born-largest-grid", test_born_largest_grid), &
       new_unittest("reference-state", test_gfn2_reference_state), &
       new_unittest("pcem", test_gfn2_pcem_api), &
       new_unittest("pcem_io", test_gfn2_pcem_io), &
@@ -539,6 +540,42 @@ subroutine test_gfn2salt_api(error)
    call check_(error, gradient(3,7), 0.6883271590152e-02_wp, thr=thr)
 
 end subroutine test_gfn2salt_api
+
+subroutine test_born_largest_grid(error)
+   use xtb_mctc_accuracy, only : wp
+   use xtb_type_environment, only : TEnvironment, init
+   use xtb_solv_gbsa, only : TBorn
+   use xtb_solv_input, only : TSolvInput
+   use xtb_solv_kernel, only : gbKernel
+   use xtb_solv_model, only : TSolvModel, init, newBornModel
+   use xtb_setparam, only : p_angsa_tight, p_angsa_extreme
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   integer, parameter :: num(3) = [8, 1, 1]
+   integer, parameter :: nang(2) = [p_angsa_tight, p_angsa_extreme]
+
+   type(TEnvironment) :: env
+   type(TSolvModel) :: model
+   type(TBorn) :: gbsa
+   integer :: i
+   logical :: exitRun
+
+   do i = 1, size(nang)
+      call init(env)
+      call init(model, env, TSolvInput(solvent="water", alpb=.true., &
+         & kernel=gbKernel%p16, nAng=nang(i)), 2)
+      call env%check(exitRun)
+      call check_(error, .not.exitRun)
+      if (allocated(error)) return
+
+      call newBornModel(model, env, gbsa, num)
+      call check_(error, size(gbsa%angWeight), nang(i))
+      if (allocated(error)) return
+   end do
+
+end subroutine test_born_largest_grid
 
 subroutine test_born_asymmetric_overlap(error)
    use xtb_mctc_accuracy, only : wp

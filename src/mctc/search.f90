@@ -58,9 +58,7 @@ pure subroutine bisectSearchInteger(j, xx, x)
       j = 0
    else if (x == xx(1)) then
       j = 1
-   else if (x == xx(n)) then
-      j = n - 1
-   else if (x > xx(n)) then
+   else if (x >= xx(n)) then
       j = n
    else
       jlower=0
