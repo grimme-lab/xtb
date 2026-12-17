@@ -325,6 +325,11 @@ contains
 
       call env%checkpoint("Reading '"//xcontrol//"' failed")
 
+      if (tblite_backend .and. allocated(set%solvInput%cpxsolvent)) then
+         call env%error("CPCM-X is not available with the tblite library", source)
+      end if
+      call env%checkpoint("Setting up the solvation model failed")
+
       if (tblite_backend) then
          if (set%pr_fod) &
             & call env%error("FOD analysis ('--fod') is not available with the tblite library", source)
