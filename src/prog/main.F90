@@ -212,6 +212,7 @@ contains
       character(len=32) :: acc_str
       logical :: newreader
       logical :: strict
+      logical :: read_xcontrol
       logical :: exitRun
       logical :: cold_fusion
 
@@ -228,6 +229,11 @@ contains
       ! read the command line arguments
       call parseArguments(env, argParser, xcontrol, fnv, lgrad, &
          & restart, gsolvstate, strict, copycontrol, coffee, printTopo, oniom, dipro, tblite)
+
+      if (strict) then
+         env%strict = .true.
+         env%log(:env%nLog)%error = .true.
+      end if
 
       ! ONIOM evaluates its GFN-xTB methods with tblite, independent of the flag order
       if (allocated(oniom%second_arg) .and. set%tblite) then
@@ -297,6 +303,8 @@ contains
          call argParser%nextFile(fname)
       end select
 
+      read_xcontrol = allocated(xcontrol) .or. copycontrol .or. nFiles > 0
+
       if (.not. allocated(xcontrol)) then
          if (copycontrol) then
             xcontrol = 'xtb.inp'
@@ -321,7 +329,7 @@ contains
 
       ! ------------------------------------------------------------------------
       ! read the detailed input file
-      call rdcontrol(xcontrol, env, copy_file=copycontrol)
+      if (read_xcontrol) call rdcontrol(xcontrol, env, copy_file=copycontrol)
 
       call env%checkpoint("Reading '"//xcontrol//"' failed")
 
@@ -495,7 +503,7 @@ contains
       ! ------------------------------------------------------------------------
       ! CONSTRAINTS & SCANS
       ! now we are at a point that we can check for requested constraints
-      call read_userdata(xcontrol, env, mol)
+      if (read_xcontrol) call read_userdata(xcontrol, env, mol)
 
       call env%checkpoint("Reading constraints from '"//xcontrol//"' failed")
       ! ------------------------------------------------------------------------
