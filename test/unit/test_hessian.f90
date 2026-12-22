@@ -335,7 +335,7 @@ subroutine test_sph_units(error)
    real(wp), parameter :: scal_ref(n) = &
       & [0.592632501848966_wp, 0.894339083115055_wp, 0.500736920075646_wp]
 
-   real(wp) :: htb(n, n), hbias(n, n), modes(n, n), eig(n), fc_tb(n), fc_bias(n), scal(n)
+   real(wp) :: htb(n, n), hbias(n, n), modes(n, n), fc_tb(n), fc_bias(n), scal(n)
    integer :: i
 
    htb = 0.0_wp
@@ -346,18 +346,16 @@ subroutine test_sph_units(error)
       hbias(i, i) = bias(i)
       modes(i, i) = 1.0_wp
    end do
-   eig = fc + bias
 
    ! amu, as in xtb thermo
-   call rescale_freq(n, 1.0_wp, htb, modes, hbias, eig, fc_tb, fc_bias, scal)
+   call rescale_freq(n, 1.0_wp, htb, modes, hbias, fc_tb, fc_bias, scal)
    do i = 1, n
       call check(error, scal(i), scal_ref(i), thr=thr)
       if (allocated(error)) return
    end do
 
    ! atomic units, as in numhess
-   call rescale_freq(n, amutoau, htb/amutoau, modes, hbias/amutoau, eig/amutoau, &
-      & fc_tb, fc_bias, scal)
+   call rescale_freq(n, amutoau, htb/amutoau, modes, hbias/amutoau, fc_tb, fc_bias, scal)
    do i = 1, n
       call check(error, scal(i), scal_ref(i), thr=thr)
       if (allocated(error)) return
@@ -458,7 +456,7 @@ subroutine test_sph_thermo(error)
    call massWeightHessian(hess_sph, atmass)
    htb = hess - hess_sph
    call diagHessian(env, hess, freq)
-   call rescale_freq(n3, 1.0_wp, htb, hess, hess_sph, freq, fc_tb, fc_bias, freq_scal)
+   call rescale_freq(n3, 1.0_wp, htb, hess, hess_sph, fc_tb, fc_bias, freq_scal)
    freq = freq*freq_scal/sqrt(amutoau)*autorcm
 
    call print_thermo(env%unit, nat, n3, mol%at, mol%xyz, freq, 0.0_wp, &

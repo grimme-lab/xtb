@@ -452,7 +452,7 @@ subroutine numhess( &
 
    if (set%runtyp.eq.p_run_bhess) then
       ! the Hessians are mass-weighted in atomic units here
-      call rescale_freq(n3,amutoau,htb,res%hess,hbias,res%freq,fc_tb,fc_bias,freq_scal)
+      call rescale_freq(n3,amutoau,htb,res%hess,hbias,fc_tb,fc_bias,freq_scal)
    else
       freq_scal(1:n3) = 1.0_wp
    end if 
@@ -758,7 +758,7 @@ end subroutine distort
 !> The damping constant alp2 and the cutoff for zero modes are force constants per amu. The
 !> caller gives the factor that converts its mass-weighted Hessians to these units. With atomic
 !> units and no conversion alp2 dominates, and most of the bias shift stays in the frequencies.
-subroutine rescale_freq(n3,fc_to_amu,htb,hess,hbias,freq,fc_tb,fc_bias,freq_scal)
+subroutine rescale_freq(n3,fc_to_amu,htb,hess,hbias,fc_tb,fc_bias,freq_scal)
    use xtb_mctc_blas
    implicit none
    integer, intent(in) :: n3
@@ -770,8 +770,6 @@ subroutine rescale_freq(n3,fc_to_amu,htb,hess,hbias,freq,fc_tb,fc_bias,freq_scal
    real(wp),intent(in) :: hess(n3,n3)
    !> Mass-weighted Hessian of the bias
    real(wp),intent(in) :: hbias(n3,n3)
-   !> Eigenvalues of the biased Hessian
-   real(wp),intent(in) :: freq(n3)
    !> Force constants of the modes per amu
    real(wp), intent(out) :: fc_tb(n3),fc_bias(n3)
    real(wp), intent(out) :: freq_scal(n3) 
@@ -788,7 +786,8 @@ subroutine rescale_freq(n3,fc_to_amu,htb,hess,hbias,freq,fc_tb,fc_bias,freq_scal
       fc_tb(j) = fc_to_amu*mctc_dot(v,fc_tmp)
       call mctc_gemv(hbias,v,fc_tmp)
       fc_bias(j) = fc_to_amu*mctc_dot(v,fc_tmp)
-      if (abs(fc_to_amu*freq(j)) .gt. 1.0e-6_wp) then
+      ! the sum is the eigenvalue of the biased Hessian; 1e-6 corresponds to 5 cm-1
+      if (abs(fc_tb(j)+fc_bias(j)) .gt. 1.0e-6_wp) then
          freq_scal(j) = sqrt( (fc_tb(j)+alp2) / ( (fc_tb(j)+alp2) +  alp1*fc_bias(j) ) )
          if (fc_tb(j) .lt. 0.0_wp .and. fc_bias(j) .ne. 0.0_wp) then
             freq_scal(j) = -sqrt( (abs(fc_tb(j))+alp2) / ( (abs(fc_tb(j))+alp2) + alp1*fc_bias(j) ) )
