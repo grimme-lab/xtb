@@ -248,15 +248,9 @@ jobs:
            env:
             OMP_NUM_THREADS: 2,1
 
-   # Test native MinGW Windows build
+   # Test native MinGW-w64 UCRT64 Windows build
    mingw-meson-build:
       runs-on: windows-latest
-      strategy:
-         fail-fast: false
-         matrix:
-            include: [{msystem: MINGW64, arch: x86_64,}
-               # { msystem: MINGW32, arch: i686   }
-            ]
       defaults:
          run:
             shell: msys2 {0}
@@ -266,22 +260,24 @@ jobs:
          - name: Setup MSYS2 toolchain
            uses: msys2/setup-msys2@v2
            with:
-            msystem: ${{ matrix.msystem }}
-            update: false
+            msystem: UCRT64
+            update: true
             install: >-
                git
-               mingw-w64-${{ matrix.arch }}-gcc-fortran
-               mingw-w64-${{ matrix.arch }}-openblas
-               mingw-w64-${{ matrix.arch }}-lapack
-               mingw-w64-${{ matrix.arch }}-python
-               mingw-w64-${{ matrix.arch }}-python-pip
-               mingw-w64-${{ matrix.arch }}-meson
-               mingw-w64-${{ matrix.arch }}-ninja
+               mingw-w64-ucrt-x86_64-gcc-fortran
+               mingw-w64-ucrt-x86_64-openblas
+               mingw-w64-ucrt-x86_64-python
+               mingw-w64-ucrt-x86_64-meson
+               mingw-w64-ucrt-x86_64-ninja
+               mingw-w64-ucrt-x86_64-pkgconf
          - name: Configure build
-           run: meson setup ${{ env.BUILD_DIR }} -Dlapack=netlib --warnlevel=0
+           run: |
+            export PKG_CONFIG_PATH="$(cygpath -m /ucrt64/lib/pkgconfig)"
+            meson setup ${{ env.BUILD_DIR }} -Dlapack=openblas --warnlevel=0
            env:
             FC: gfortran
             CC: gcc
+            CXX: g++
          - name: Build project
            run: meson compile -C ${{ env.BUILD_DIR }}
          - name: Run unit tests
