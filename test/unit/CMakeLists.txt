@@ -25,6 +25,7 @@ set(
   "bmatrix"
   "coordinationnumber"
   "coulomb"
+  "cube"
   "dftd3"
   "dftd4"
   "detrotra"
