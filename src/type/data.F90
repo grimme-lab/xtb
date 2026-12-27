@@ -94,6 +94,7 @@ module xtb_type_data
       real(wp) :: e_hb = 0.0_wp
       real(wp) :: e_batm = 0.0_wp
       real(wp) :: e_ext = 0.0_wp
+      real(wp) :: e_spin = 0.0_wp
       type(TIFFResults), allocatable :: iff_results
 # if WITH_TBLITE
       type(results_type) :: tblite_results

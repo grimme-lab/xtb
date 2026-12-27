@@ -1,4 +1,4 @@
 [wrap-git]
 directory = tblite
-url = https://github.com/tblite/tblite
-revision = v0.8.0
+url = https://github.com/thfroitzheim/tblite
+revision = xtbcache

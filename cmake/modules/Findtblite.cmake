@@ -16,8 +16,8 @@
 
 set(_lib "tblite")
 set(_pkg "TBLITE")
-set(_url "https://github.com/tblite/tblite")
-set(_rev "v0.8.0")
+set(_url "https://github.com/thfroitzheim/tblite")
+set(_rev "xtbcache")
 
 if(NOT DEFINED "${_pkg}_FIND_METHOD")
    set("${_pkg}_FIND_METHOD" "cmake" "pkgconf" "subproject" "fetch")

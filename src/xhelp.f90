@@ -316,7 +316,7 @@ subroutine help(iunit)
    "      --[no]restart        restarts calculation from xtbrestart (default = true)",&
    "  -P, --parallel INT       number of parallel processes",&
    "      --define             performs automatic check of input and terminate",&
-   "      --json               write xtbout.json file for native xTB and PTB calculations",&
+   "      --json               write xtbout.json file for native xTB, tblite, and PTB calculations",&
    "      --citation           print citation and terminate",&
    "      --license            print license and terminate",&
    "      --version            print version and terminate",&

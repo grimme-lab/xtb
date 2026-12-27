@@ -31,7 +31,7 @@ contains
 
 #if WITH_TBLITE
 !> convert tblite wavefunction to xtb wavefunction
-subroutine convert_tblite_to_wfn(env, bas, mol, chk, wbo)
+subroutine convert_tblite_to_wfn(env, bas, mol, chk, wbo, ptb)
 
    !> computational environment
    type(TEnvironment), intent(inout) :: env
@@ -48,20 +48,32 @@ subroutine convert_tblite_to_wfn(env, bas, mol, chk, wbo)
    !> wiberg bond orders
    real(wp), optional, intent(in) :: wbo(:,:,:)
 
+   !> PTB stores total occupation in focc(:, 1) rather than alpha/beta channels
+   logical, optional, intent(in) :: ptb
+
    call chk%wfn%allocate(mol%n, bas%nsh, bas%nao)
 
    ! assignment interfaces !
    chk%wfn = chk%tblite
    chk%wfn = bas
    chk%wfn = mol
-   
+
+   if (present(ptb)) then
+      if (ptb) then
+         chk%wfn%focca = chk%tblite%focc(:, 1)
+         chk%wfn%foccb = 0.0_wp
+         chk%wfn%focc(:) = chk%tblite%focc(:, 1)
+      end if
+   end if
+
    if (present(wbo)) chk%wfn%wbo = wbo(:,:,1) ! only 
 
 end subroutine convert_tblite_to_wfn
 #endif
 
 !> convert tblite results to xtb results
-subroutine convert_tblite_to_results(results, mol, chk, energy, converged, gradient) 
+subroutine convert_tblite_to_results(results, mol, chk, energy, converged, &
+      & gradient, sc_disp)
 
    !> scc results
    type(scc_results), intent(inout) :: results
@@ -81,7 +93,15 @@ subroutine convert_tblite_to_results(results, mol, chk, energy, converged, gradi
    !> (analytical) gradients
    real(wp), optional, intent(in) :: gradient(:,:)
 
+   !> whether dispersion belongs to the SCC energy (e.g. GFN2-xTB / D4)
+   logical, optional, intent(in) :: sc_disp
+
    integer :: homo
+#if WITH_TBLITE
+   real(wp) :: e_eht, e_ts
+   real(wp), allocatable :: e_part(:)
+   logical :: include_disp_in_elec
+#endif
 
    results%e_total = energy
    results%converged = converged
@@ -101,6 +121,99 @@ subroutine convert_tblite_to_results(results, mol, chk, energy, converged, gradi
       results%hl_gap = (chk%tblite%emo(homo + 1, 1) - chk%tblite%emo(homo, 1)) * autoev
    else
       results%hl_gap = 0.0_wp
+   end if
+
+   if (allocated(results%tblite_results%dict)) then
+      associate(dict => results%tblite_results%dict)
+         if (dict%get_index("E_tot") > 0) then
+            e_eht = 0.0_wp
+            e_ts = 0.0_wp
+            results%e_rep = 0.0_wp
+            results%e_es = 0.0_wp
+            results%e_aes = 0.0_wp
+            results%e_axc = 0.0_wp
+            results%e_disp = 0.0_wp
+            results%e_xb = 0.0_wp
+            results%g_born = 0.0_wp
+            results%g_sasa = 0.0_wp
+            results%g_hb = 0.0_wp
+            results%g_shift = 0.0_wp
+            results%e_spin = 0.0_wp
+            results%e_ext = 0.0_wp
+
+            if (dict%get_index("E_eht") > 0) then
+               call dict%get_entry("E_eht", e_part)
+               e_eht = sum(e_part)
+            end if
+            if (dict%get_index("E_ts") > 0) then
+               call dict%get_entry("E_ts", e_part)
+               e_ts = sum(e_part)
+            end if
+            if (dict%get_index("E_rep") > 0) then
+               call dict%get_entry("E_rep", e_part)
+               results%e_rep = sum(e_part)
+            end if
+            if (dict%get_index("E_ies_ixc") > 0) then
+               call dict%get_entry("E_ies_ixc", e_part)
+               results%e_es = sum(e_part)
+            end if
+            if (dict%get_index("E_aes") > 0) then
+               call dict%get_entry("E_aes", e_part)
+               results%e_aes = sum(e_part)
+            end if
+            if (dict%get_index("E_axc") > 0) then
+               call dict%get_entry("E_axc", e_part)
+               results%e_axc = sum(e_part)
+            end if
+            if (dict%get_index("E_disp2") > 0) then
+               call dict%get_entry("E_disp2", e_part)
+               results%e_disp = results%e_disp + sum(e_part)
+            end if
+            if (dict%get_index("E_disp3") > 0) then
+               call dict%get_entry("E_disp3", e_part)
+               results%e_disp = results%e_disp + sum(e_part)
+            end if
+            if (dict%get_index("E_hx") > 0) then
+               call dict%get_entry("E_hx", e_part)
+               results%e_xb = sum(e_part)
+            end if
+            if (dict%get_index("E_solv_elec") > 0) then
+               call dict%get_entry("E_solv_elec", e_part)
+               results%g_born = sum(e_part)
+            end if
+            if (dict%get_index("E_solv_sasa") > 0) then
+               call dict%get_entry("E_solv_sasa", e_part)
+               results%g_sasa = sum(e_part)
+            end if
+            if (dict%get_index("E_solv_hb") > 0) then
+               call dict%get_entry("E_solv_hb", e_part)
+               results%g_hb = sum(e_part)
+            end if
+            if (dict%get_index("E_solv_shift") > 0) then
+               call dict%get_entry("E_solv_shift", e_part)
+               results%g_shift = sum(e_part)
+            end if
+            results%g_solv = results%g_born + results%g_sasa &
+               & + results%g_hb + results%g_shift
+            if (dict%get_index("E_spin") > 0) then
+               call dict%get_entry("E_spin", e_part)
+               results%e_spin = sum(e_part)
+            end if
+            if (dict%get_index("E_efield") > 0) then
+               call dict%get_entry("E_efield", e_part)
+               results%e_ext = sum(e_part)
+            end if
+
+            include_disp_in_elec = .false.
+            if (present(sc_disp)) include_disp_in_elec = sc_disp
+            results%e_elec = e_eht + e_ts + results%e_es + results%e_aes &
+               & + results%e_axc + results%g_solv + results%e_spin &
+               & + results%e_ext
+            if (include_disp_in_elec) then
+               results%e_elec = results%e_elec + results%e_disp
+            end if
+         end if
+      end associate
    end if
 
 #endif
@@ -135,8 +248,12 @@ subroutine from_tblite_wfn(wfn, tblite)
    wfn%q = tblite%qat(:, 1)
    wfn%qsh = tblite%qsh(:, 1)
    wfn%focca = tblite%focc(:, 1)
-   wfn%foccb = 0.0_wp
-   wfn%focc(:) = tblite%focc(:, 1)
+   if (size(tblite%focc, 2) >= 2) then
+      wfn%foccb = tblite%focc(:, 2)
+   else
+      wfn%foccb = 0.0_wp
+   end if
+   wfn%focc(:) = wfn%focca + wfn%foccb
    wfn%emo = tblite%emo(:, 1) * autoev
    wfn%C = tblite%coeff(:, :, 1)
    wfn%ihomo = homo(1)

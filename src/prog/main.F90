@@ -99,7 +99,7 @@ module xtb_prog_main
    use xtb_solv_cpx, only: TCpcmx
    use xtb_dipro, only: get_jab, jab_input
    !> PTB related modules
-   use xtb_main_json, only: main_ptb_json
+   use xtb_main_json, only: main_ptb_json, main_tblite_json
 
    implicit none
    private
@@ -1182,6 +1182,11 @@ contains
             call open_file(ich, 'xtbout.json', 'w')
             call main_xtb_json(ich, &
                                mol, chk%wfn, calc%basis, res, fres)
+            call close_file(ich)
+         type is (TTBLiteCalculator)
+            call open_file(ich, 'xtbout.json', 'w')
+            call main_tblite_json(ich, &
+                                  mol, chk, calc, res, fres)
             call close_file(ich)
          type is (TPTBCalculator)
             call open_file(ich, 'xtbout.json', 'w')

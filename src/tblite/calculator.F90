@@ -31,9 +31,12 @@ module xtb_tblite_calculator
    use tblite_ceh_ceh, only : new_ceh_calculator
    use tblite_container, only : container_type
    use tblite_context, only : context_type, context_terminal, escape
+   use tblite_disp_d4, only : d4_dispersion
    use tblite_external_field, only : electric_field
    use tblite_features, only : get_tblite_feature
    use tblite_param, only : param_record
+   use tblite_param_post_processing, only : post_processing_record_list, &
+      & post_processing_record, xtbml_record
    use tblite_post_processing_list, only : add_post_processing, post_processing_list
    use tblite_results, only : results_type
    use tblite_spin, only : spin_polarization, new_spin_polarization
@@ -136,6 +139,10 @@ module xtb_tblite_calculator
       type(xtb_calculator) :: tblite
       !> Perform a spin-polarized calculation
       logical :: spin_polarized = .false.
+      !> Whether an implicit solvation model is attached
+      logical :: has_solvation = .false.
+      !> Whether an external electric field is attached
+      logical :: has_efield = .false.
 #endif
    contains
       !> Perform calculator for a singlepoint
@@ -190,6 +197,8 @@ subroutine newTBLiteCalculator(env, mol, calc, input)
    calc%accuracy = input%accuracy
    calc%color = input%color
    calc%spin_polarized = input%spin_polarized
+   calc%has_efield = allocated(input%efield)
+   calc%has_solvation = allocated(input%solvation)
 
    if (allocated(input%param)) then
       call param%load(input%param, error)
@@ -540,7 +549,7 @@ subroutine singlepoint(self, env, mol, chk, printlevel, restart, &
 #if WITH_TBLITE
    type(structure_type) :: struc
    integer :: spin, charge, stat, unit, nspin, i
-   logical :: exist
+   logical :: exist, sc_disp, has_aes
    type(error_type), allocatable :: error
    type(context_type) :: ctx
    type(post_processing_list), allocatable :: post_proc
@@ -587,6 +596,24 @@ subroutine singlepoint(self, env, mol, chk, printlevel, restart, &
       self%tblite%save_integrals = .true.
    end if
 
+   if (printlevel >= 2) then
+      ! Extract partitioned energy contributions for the final summary and JSON output
+      block
+         type(post_processing_record_list) :: pparam
+         type(xtbml_record), allocatable :: xtbml_param
+         class(post_processing_record), allocatable :: tmp_record
+         allocate(xtbml_param)
+         xtbml_param%xtbml_energy = .true.
+         call move_alloc(xtbml_param, tmp_record)
+         call pparam%push(tmp_record)
+         call add_post_processing(post_proc, struc, pparam, error)
+         if (allocated(error)) then
+            call env%error(error%message, source)
+            return
+         end if
+      end block
+   end if
+
    ! Needed to update atomic charges after reading restart file
    call get_qat_from_qsh(self%tblite%bas, chk%tblite%qsh, chk%tblite%qat)
 
@@ -613,7 +640,15 @@ subroutine singlepoint(self, env, mol, chk, printlevel, restart, &
    else
       call convert_tblite_to_wfn(env, self%tblite%bas, mol, chk)
    end if
-   call convert_tblite_to_results(results,mol,chk,energy,.true.,gradient=gradient)
+   sc_disp = .false.
+   if (allocated(self%tblite%dispersion)) then
+      select type (disp => self%tblite%dispersion)
+      type is (d4_dispersion)
+         sc_disp = .true.
+      end select
+   end if
+   call convert_tblite_to_results(results, mol, chk, energy, .true., &
+      & gradient=gradient, sc_disp=sc_disp)
    hlgap = results%hl_gap
 
    ! ------------------------------------------------------------------------
@@ -644,6 +679,10 @@ subroutine singlepoint(self, env, mol, chk, printlevel, restart, &
       endif
       write(env%unit,'(9x,53(":"))')
       write(env%unit,outfmt) "total energy      ", results%e_total,"Eh   "
+      if (.not.set%silent .and. self%has_solvation) then
+         write(env%unit,outfmt) "w/o Gsasa/hb/shift", &
+            & results%e_total-results%g_sasa-results%g_hb-results%g_shift, "Eh   "
+      end if
       write(env%unit,outfmt) "gradient norm     ", results%gnorm,  "Eh/a0"
       write(env%unit,outfmt) "HOMO-LUMO gap     ", results%hl_gap, "eV   "
       if (.not.set%silent) then
@@ -658,16 +697,43 @@ subroutine singlepoint(self, env, mol, chk, printlevel, restart, &
             end if
          endif
          write(env%unit,'(9x,"::",49("."),"::")')
-         select case(self%tblite%method)
-         case default
-            call fatal_error(error, "Unknown method '"//self%tblite%method//"'")
-         case("gfn2")
-            write(env%unit,outfmt) "GFN2-xTB energy   ", energy - efix,       "Eh   "
-         case("gfn1")
-            write(env%unit,outfmt) "GFN1-xTB energy   ", energy - efix,       "Eh   "
-         case("ipea1")
-            write(env%unit,outfmt) "IPEA1-xTB energy  ", energy - efix,       "Eh   "
-         end select
+         has_aes = .false.
+         if (allocated(self%tblite%coulomb)) then
+            has_aes = allocated(self%tblite%coulomb%aes2)
+         end if
+         write(env%unit,outfmt) "SCC energy        ", results%e_elec, "Eh   "
+         if (has_aes) then
+            write(env%unit,outfmt) "-> isotropic ES   ", results%e_es,   "Eh   "
+            write(env%unit,outfmt) "-> anisotropic ES ", results%e_aes,  "Eh   "
+            write(env%unit,outfmt) "-> anisotropic XC ", results%e_axc,  "Eh   "
+         else if (allocated(self%tblite%coulomb)) then
+            write(env%unit,outfmt) "-> electrostatic  ", results%e_es,   "Eh   "
+         end if
+         if (sc_disp) then
+            write(env%unit,outfmt) "-> dispersion     ", results%e_disp, "Eh   "
+         end if
+         if (self%spin_polarized) then
+            write(env%unit,outfmt) "-> spin polariz.  ", results%e_spin, "Eh   "
+         end if
+         if (self%has_efield) then
+            write(env%unit,outfmt) "-> electric field ", results%e_ext,  "Eh   "
+         end if
+         if (self%has_solvation) then
+            write(env%unit,outfmt) "-> Gsolv          ", results%g_solv, "Eh   "
+            write(env%unit,outfmt) "   -> Gelec       ", results%g_born, "Eh   "
+            write(env%unit,outfmt) "   -> Gsasa       ", results%g_sasa, "Eh   "
+            write(env%unit,outfmt) "   -> Ghb         ", results%g_hb,   "Eh   "
+            write(env%unit,outfmt) "   -> Gshift      ", results%g_shift,"Eh   "
+         end if
+         if (allocated(self%tblite%repulsion)) then
+            write(env%unit,outfmt) "repulsion energy  ", results%e_rep,  "Eh   "
+         end if
+         if (allocated(self%tblite%dispersion) .and. .not. sc_disp) then
+            write(env%unit,outfmt) "dispersion energy ", results%e_disp, "Eh   "
+         end if
+         if (allocated(self%tblite%halogen)) then
+            write(env%unit,outfmt) "halogen bond corr.", results%e_xb,   "Eh   "
+         end if
          write(env%unit,outfmt) "add. restraining  ", efix,       "Eh   "
          write(env%unit,outfmt) "total charge      ", sum(chk%wfn%q), "e    "
       endif

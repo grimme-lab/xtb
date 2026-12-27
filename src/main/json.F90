@@ -64,7 +64,7 @@ module xtb_main_json
    private
 
    public :: main_xtb_json, write_json_gfnff_lists
-   public :: main_ptb_json
+   public :: main_ptb_json, main_tblite_json
 
 contains
 
@@ -682,6 +682,130 @@ contains
          end if
       end do
    end subroutine write_json_ptb_shell_charges
+#endif
+
+   !> Wrapper for tblite JSON output
+   subroutine main_tblite_json(ijson, mol, chk, calc, sccres, freqres)
+      use xtb_type_molecule, only: TMolecule
+      use xtb_type_restart, only: TRestart
+      use xtb_type_data, only: scc_results, freq_results
+      use xtb_tblite_calculator, only: TTBLiteCalculator
+
+      integer, intent(in) :: ijson
+      type(TMolecule), intent(in) :: mol
+      type(TRestart), intent(in) :: chk
+      type(TTBLiteCalculator), intent(in) :: calc
+      type(scc_results), intent(in) :: sccres
+      type(freq_results), intent(in) :: freqres
+
+#if WITH_TBLITE
+      call tblite_json(ijson, mol, chk, calc, sccres, freqres)
+#endif
+   end subroutine main_tblite_json
+
+#if WITH_TBLITE
+   subroutine tblite_json(ijson, mol, chk, calc, sccres, freqres)
+      use xtb_mctc_accuracy, only: wp
+      use xtb_type_molecule, only: TMolecule
+      use xtb_type_restart, only: TRestart
+      use xtb_type_data, only: scc_results, freq_results
+      use xtb_tblite_calculator, only: TTBLiteCalculator
+      use xtb_setparam
+
+      integer, intent(in) :: ijson
+      type(TMolecule), intent(in) :: mol
+      type(TRestart), intent(in) :: chk
+      type(TTBLiteCalculator), intent(in) :: calc
+      type(scc_results), intent(in) :: sccres
+      type(freq_results), intent(in) :: freqres
+
+      logical :: alpha, has_aes
+
+      alpha = set%elprop == p_elprop_alpha
+      has_aes = .false.
+      if (allocated(calc%tblite%coulomb)) then
+         has_aes = allocated(calc%tblite%coulomb%aes2)
+      end if
+
+      call write_json_header(ijson)
+      call write_json_scc_results(ijson, sccres)
+      if (freqres%gtot > 0.0_wp) then
+         call write_json_thermo(ijson, freqres)
+      end if
+      call write_json_charges(ijson, chk%wfn)
+      if (has_aes) then
+         call write_json_dipole_moments(ijson, chk%wfn)
+         call write_json_quadrupole_moments(ijson, chk%wfn)
+      end if
+      if (chk%tblite%nspin == 2) then
+         call write_json_tblite_spin_wavefunction(ijson, chk)
+      else
+         call write_json_wavefunction(ijson, chk%wfn)
+      end if
+      if (freqres%n3true > 0) then
+         call write_json_frequencies(ijson, freqres)
+         call write_json_reduced_masses(ijson, freqres)
+         call write_json_intensities(ijson, freqres, alpha)
+      end if
+      call write_json_tblite_footer(ijson, calc%tblite%method)
+   end subroutine tblite_json
+
+   subroutine write_json_tblite_spin_wavefunction(ijson, chk)
+      use mctc_io_convert, only: autoev
+      use xtb_type_restart, only: TRestart
+
+      integer, intent(in) :: ijson
+      type(TRestart), intent(in) :: chk
+
+      character(len=*), parameter :: jfmta = '(3x,''"'',a,''": ['')'
+      character(len=*), parameter :: jfmti = '(3x,''"'',a,''":'',1x,i0,",")'
+      integer :: i, nao
+
+      nao = chk%wfn%nao
+      write (ijson, jfmti) 'number of molecular orbitals', nao
+      write (ijson, jfmti) 'number of electrons', chk%wfn%nel
+      write (ijson, jfmti) 'number of unpaired electrons', chk%wfn%nopen
+      write (ijson, jfmta) 'orbital energies alpha / eV'
+      write (ijson, '(3x,f15.8,",")') (chk%tblite%emo(i, 1) * autoev, i=1, nao - 1)
+      write (ijson, '(3x,f15.8,"],")') chk%tblite%emo(nao, 1) * autoev
+      write (ijson, jfmta) 'orbital energies beta / eV'
+      write (ijson, '(3x,f15.8,",")') (chk%tblite%emo(i, 2) * autoev, i=1, nao - 1)
+      write (ijson, '(3x,f15.8,"],")') chk%tblite%emo(nao, 2) * autoev
+      write (ijson, jfmta) 'fractional occupation alpha'
+      write (ijson, '(3x,f15.8,",")') (chk%tblite%focc(i, 1), i=1, nao - 1)
+      write (ijson, '(3x,f15.8,"],")') chk%tblite%focc(nao, 1)
+      write (ijson, jfmta) 'fractional occupation beta'
+      write (ijson, '(3x,f15.8,",")') (chk%tblite%focc(i, 2), i=1, nao - 1)
+      write (ijson, '(3x,f15.8,"],")') chk%tblite%focc(nao, 2)
+   end subroutine write_json_tblite_spin_wavefunction
+
+   subroutine write_json_tblite_footer(ijson, method)
+      include 'xtb_version.fh'
+
+      integer, intent(in) :: ijson
+      character(len=*), intent(in) :: method
+
+      character(len=:), allocatable :: cmdline, method_name
+      integer :: l
+
+      call get_command(length=l)
+      allocate (character(len=l) :: cmdline)
+      call get_command(cmdline)
+      select case (method)
+      case ('gfn2')
+         method_name = 'GFN2-xTB'
+      case ('gfn1')
+         method_name = 'GFN1-xTB'
+      case ('ipea1')
+         method_name = 'IPEA1-xTB'
+      case default
+         method_name = method
+      end select
+      write (ijson, '(3x,''"program call":'',1x,''"'',a,''",'')') cmdline
+      write (ijson, '(3x,''"method": "'',a,''",'')') method_name
+      write (ijson, '(3x,a)') '"xtb version": "'//version//'"'
+      write (ijson, '("}")')
+   end subroutine write_json_tblite_footer
 #endif
 
 end module xtb_main_json

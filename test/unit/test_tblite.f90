@@ -53,6 +53,9 @@ subroutine collect_tblite(testsuite)
       new_unittest("lmo-no-occupied", test_lmo_no_occupied), &
       new_unittest("gfn1-pbc", test_gfn1_pbc), &
       new_unittest("gfn2-pbc", test_gfn2_pbc), &
+      new_unittest("energy-breakdown-gfn2", test_energy_breakdown_gfn2), &
+      new_unittest("energy-breakdown-gfn1", test_energy_breakdown_gfn1), &
+      new_unittest("energy-breakdown-interactions", test_energy_breakdown_interactions), &
       new_unittest("reject-native-pbc", test_reject_native_pbc) &
       ]
 
@@ -1239,7 +1242,7 @@ subroutine test_gfn1_pbc(error)
 
    call newTBLiteCalculator(env, mol, calc, TTBLiteInput(method="gfn1"))
    call newTBLiteWavefunction(env, mol, calc, chk)
-   call calc%singlepoint(env, mol, chk, 0, .false., energy, gradient, sigma, &
+   call calc%singlepoint(env, mol, chk, 2, .false., energy, gradient, sigma, &
       & hl_gap, res)
 
    call env%check(exitRun)
@@ -1247,6 +1250,8 @@ subroutine test_gfn1_pbc(error)
    if (allocated(error)) return
 
    call check_(error, energy, -19.358837703807_wp, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res%e_elec + res%e_rep + res%e_disp + res%e_xb, energy, thr=thr)
    if (allocated(error)) return
    call check_(error, norm2(gradient), 0.081739426745_wp, thr=thrg)
    if (allocated(error)) return
@@ -1281,7 +1286,7 @@ subroutine test_gfn2_pbc(error)
 
    call newTBLiteCalculator(env, mol, calc, TTBLiteInput(method="gfn2"))
    call newTBLiteWavefunction(env, mol, calc, chk)
-   call calc%singlepoint(env, mol, chk, 0, .false., energy, gradient, sigma, &
+   call calc%singlepoint(env, mol, chk, 2, .false., energy, gradient, sigma, &
       & hl_gap, res)
 
    call env%check(exitRun)
@@ -1290,10 +1295,265 @@ subroutine test_gfn2_pbc(error)
 
    call check_(error, energy, -17.727515583878_wp, thr=thr)
    if (allocated(error)) return
+   call check_(error, res%e_elec + res%e_rep, energy, thr=thr)
+   if (allocated(error)) return
    call check_(error, norm2(gradient), 0.058756613867_wp, thr=thrg)
    if (allocated(error)) return
    call check_(error, norm2(sigma) > 1.0e-3_wp, "Expected non-zero lattice stress tensor")
 end subroutine test_gfn2_pbc
+
+
+!> Compare GFN2-xTB + ALPB(water) energy breakdown against native xtb
+subroutine test_energy_breakdown_gfn2(error)
+   use xtb_main_setup, only : addSolvationModel
+   use xtb_solv_input, only : TSolvInput
+   use xtb_solv_kernel, only : gbKernel
+   use xtb_solv_state, only : solutionState
+   use xtb_test_molstock, only : getMolecule
+   use xtb_type_data, only : scc_results
+   use xtb_type_environment, only : TEnvironment, init
+   use xtb_type_molecule, only : TMolecule
+   use xtb_type_restart, only : TRestart
+   use xtb_xtb_calculator, only : TxTBCalculator, newXTBCalculator, newWavefunction
+
+   type(error_type), allocatable, intent(out) :: error
+
+   type(TEnvironment) :: env
+   type(TMolecule) :: mol
+   type(TRestart) :: chk_xtb, chk_tbl, chk_quiet
+   type(TxTBCalculator) :: calc_xtb
+   type(TTBLiteCalculator) :: calc_tbl
+   type(scc_results) :: res_xtb, res_tbl, res_quiet
+   real(wp) :: e_xtb, e_tbl, e_quiet, hl_gap, sigma(3, 3)
+   real(wp), allocatable :: gradient(:, :)
+   logical :: exitRun
+
+   if (.not.get_xtb_feature('tblite')) then
+      call skip_test(error, "xtb not compiled with tblite support")
+      return
+   end if
+
+   call init(env)
+   call getMolecule(mol, "h2o")
+   mol%uhf = 0
+   allocate(gradient(3, mol%n))
+
+   ! Native GFN2-xTB + ALPB(water, bar1mol)
+   call newXTBCalculator(env, mol, calc_xtb, method=2)
+   calc_xtb%accuracy = 0.001_wp
+   call addSolvationModel(env, calc_xtb, TSolvInput(solvent="water", &
+      & alpb=.true., kernel=gbKernel%p16, state=solutionState%mol1bar))
+   call newWavefunction(env, mol, calc_xtb, chk_xtb)
+   call calc_xtb%singlepoint(env, mol, chk_xtb, 2, .false., e_xtb, gradient, &
+      & sigma, hl_gap, res_xtb)
+   call env%check(exitRun)
+   call check_(error, .not.exitRun)
+   if (allocated(error)) return
+
+   ! tblite GFN2-xTB + ALPB(water, bar1mol)
+   call newTBLiteCalculator(env, mol, calc_tbl, TTBLiteInput(method="gfn2", &
+      & accuracy=0.001_wp, solvation=TTBLiteSolvationInput( &
+      & solvation_model="alpb", solvent="water", reference_state="bar1M")))
+   call newTBLiteWavefunction(env, mol, calc_tbl, chk_tbl)
+   call calc_tbl%singlepoint(env, mol, chk_tbl, 2, .false., e_tbl, gradient, &
+      & sigma, hl_gap, res_tbl)
+   call env%check(exitRun)
+   call check_(error, .not.exitRun)
+   if (allocated(error)) return
+
+   call check_(error, res_tbl%e_total, res_xtb%e_total, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%e_elec, res_xtb%e_elec, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%e_es, res_xtb%e_es, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%e_aes, res_xtb%e_aes, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%e_axc, res_xtb%e_axc, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%e_disp, res_xtb%e_disp, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%e_rep, res_xtb%e_rep, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%g_solv, res_xtb%g_solv, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%g_born, res_xtb%g_born, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%g_sasa, res_xtb%g_sasa, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%g_hb, res_xtb%g_hb, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%g_shift, res_xtb%g_shift, thr=thr)
+   if (allocated(error)) return
+
+   call check_(error, res_tbl%e_elec + res_tbl%e_rep, res_tbl%e_total, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%g_born + res_tbl%g_sasa + res_tbl%g_hb &
+      & + res_tbl%g_shift, res_tbl%g_solv, thr=thr)
+   if (allocated(error)) return
+   call check_(error, sum(chk_tbl%wfn%focc), sum(chk_xtb%wfn%focc), thr=thr)
+   if (allocated(error)) return
+   call check_(error, maxval(abs(chk_tbl%wfn%focc - chk_xtb%wfn%focc)) < thr, &
+      & "Orbital occupations must match native xtb")
+   if (allocated(error)) return
+
+   ! At printlevel=0, energy post-processing is skipped to avoid overhead in loops
+   call newTBLiteWavefunction(env, mol, calc_tbl, chk_quiet)
+   call calc_tbl%singlepoint(env, mol, chk_quiet, 0, .false., e_quiet, gradient, &
+      & sigma, hl_gap, res_quiet)
+   call check_(error, e_quiet, e_tbl, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_quiet%e_rep, 0.0_wp, thr=thr)
+end subroutine test_energy_breakdown_gfn2
+
+
+!> Compare GFN1-xTB + GBSA(water) energy breakdown against native xtb
+subroutine test_energy_breakdown_gfn1(error)
+   use xtb_main_setup, only : addSolvationModel
+   use xtb_solv_input, only : TSolvInput
+   use xtb_solv_kernel, only : gbKernel
+   use xtb_solv_state, only : solutionState
+   use xtb_test_molstock, only : getMolecule
+   use xtb_type_data, only : scc_results
+   use xtb_type_environment, only : TEnvironment, init
+   use xtb_type_molecule, only : TMolecule
+   use xtb_type_restart, only : TRestart
+   use xtb_xtb_calculator, only : TxTBCalculator, newXTBCalculator, newWavefunction
+
+   type(error_type), allocatable, intent(out) :: error
+
+   type(TEnvironment) :: env
+   type(TMolecule) :: mol
+   type(TRestart) :: chk_xtb, chk_tbl
+   type(TxTBCalculator) :: calc_xtb
+   type(TTBLiteCalculator) :: calc_tbl
+   type(scc_results) :: res_xtb, res_tbl
+   real(wp) :: e_xtb, e_tbl, hl_gap, sigma(3, 3)
+   real(wp), allocatable :: gradient(:, :)
+   logical :: exitRun
+
+   if (.not.get_xtb_feature('tblite')) then
+      call skip_test(error, "xtb not compiled with tblite support")
+      return
+   end if
+
+   call init(env)
+   call getMolecule(mol, "mindless01")
+   allocate(gradient(3, mol%n))
+
+   ! Native GFN1-xTB + GBSA(water, bar1mol)
+   call newXTBCalculator(env, mol, calc_xtb, method=1)
+   calc_xtb%accuracy = 0.001_wp
+   call addSolvationModel(env, calc_xtb, TSolvInput(solvent="water", &
+      & alpb=.false., kernel=gbKernel%still, state=solutionState%mol1bar))
+   call newWavefunction(env, mol, calc_xtb, chk_xtb)
+   call calc_xtb%singlepoint(env, mol, chk_xtb, 2, .false., e_xtb, gradient, &
+      & sigma, hl_gap, res_xtb)
+   call env%check(exitRun)
+   call check_(error, .not.exitRun)
+   if (allocated(error)) return
+
+   ! tblite GFN1-xTB + GBSA(water, bar1mol)
+   call newTBLiteCalculator(env, mol, calc_tbl, TTBLiteInput(method="gfn1", &
+      & accuracy=0.001_wp, solvation=TTBLiteSolvationInput( &
+      & solvation_model="gbsa", solvent="water", reference_state="bar1M")))
+   call newTBLiteWavefunction(env, mol, calc_tbl, chk_tbl)
+   call calc_tbl%singlepoint(env, mol, chk_tbl, 2, .false., e_tbl, gradient, &
+      & sigma, hl_gap, res_tbl)
+   call env%check(exitRun)
+   call check_(error, .not.exitRun)
+   if (allocated(error)) return
+
+   call check_(error, res_tbl%e_total, res_xtb%e_total, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%e_elec, res_xtb%e_elec, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%e_es, res_xtb%e_es, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%e_disp, res_xtb%e_disp, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%e_rep, res_xtb%e_rep, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%e_xb, res_xtb%e_xb, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%g_solv, res_xtb%g_solv, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%g_born, res_xtb%g_born, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%g_sasa, res_xtb%g_sasa, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%g_hb, res_xtb%g_hb, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%g_shift, res_xtb%g_shift, thr=thr)
+   if (allocated(error)) return
+
+   call check_(error, res_tbl%e_elec + res_tbl%e_rep + res_tbl%e_disp &
+      & + res_tbl%e_xb, res_tbl%e_total, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res_tbl%g_born + res_tbl%g_sasa + res_tbl%g_hb &
+      & + res_tbl%g_shift, res_tbl%g_solv, thr=thr)
+end subroutine test_energy_breakdown_gfn1
+
+
+!> Verify spin polarization, electric field, entropy, and solvation breakdown
+subroutine test_energy_breakdown_interactions(error)
+   use xtb_test_molstock, only : getMolecule
+   use xtb_type_data, only : scc_results
+   use xtb_type_environment, only : TEnvironment, init
+   use xtb_type_molecule, only : TMolecule
+   use xtb_type_restart, only : TRestart
+
+   type(error_type), allocatable, intent(out) :: error
+
+   type(TEnvironment) :: env
+   type(TMolecule) :: mol
+   type(TRestart) :: chk
+   type(TTBLiteCalculator) :: calc
+   type(scc_results) :: res
+   real(wp) :: energy, hl_gap, sigma(3, 3)
+   real(wp), allocatable :: gradient(:, :)
+   logical :: exitRun
+
+   if (.not.get_xtb_feature('tblite')) then
+      call skip_test(error, "xtb not compiled with tblite support")
+      return
+   end if
+
+   call init(env)
+   call getMolecule(mol, "h2o")
+   mol%chrg = 1.0_wp
+   mol%uhf = 1
+   allocate(gradient(3, mol%n))
+
+   call newTBLiteCalculator(env, mol, calc, TTBLiteInput(method="gfn2", &
+      & accuracy=0.001_wp, etemp=5000.0_wp, spin_polarized=.true., &
+      & efield=[0.1_wp, -0.2_wp, 0.3_wp], &
+      & solvation=TTBLiteSolvationInput(solvation_model="alpb", &
+      & solvent="water", reference_state="bar1M")))
+   call newTBLiteWavefunction(env, mol, calc, chk)
+   call calc%singlepoint(env, mol, chk, 2, .false., energy, gradient, sigma, &
+      & hl_gap, res)
+   call env%check(exitRun)
+   call check_(error, .not.exitRun)
+   if (allocated(error)) return
+
+   call check_(error, abs(res%e_spin) > thr, "Expected non-zero spin polarization energy")
+   if (allocated(error)) return
+   call check_(error, abs(res%e_ext) > thr, "Expected non-zero electric field energy")
+   if (allocated(error)) return
+   call check_(error, abs(res%g_born) > thr, "Expected non-zero electrostatic solvation")
+   if (allocated(error)) return
+   call check_(error, abs(res%g_sasa) > thr, "Expected non-zero SASA solvation")
+   if (allocated(error)) return
+   call check_(error, abs(res%g_hb) > thr, "Expected non-zero HB solvation")
+   if (allocated(error)) return
+   call check_(error, abs(res%g_shift) > thr, "Expected non-zero shift solvation")
+   if (allocated(error)) return
+   call check_(error, res%g_born + res%g_sasa + res%g_hb + res%g_shift, &
+      & res%g_solv, thr=thr)
+   if (allocated(error)) return
+   call check_(error, res%e_elec + res%e_rep, res%e_total, thr=thr)
+end subroutine test_energy_breakdown_interactions
 
 
 subroutine test_reject_native_pbc(error)
