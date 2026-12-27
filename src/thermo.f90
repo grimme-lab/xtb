@@ -103,8 +103,8 @@ subroutine thermodyn(iunit,A_rcm,B_rcm,C_rcm,avmom_si,linear,atom,sym,molmass, &
    logical, intent(in)  :: atom        !< only one atom
    logical, intent(in)  :: pr          !< clutter the screen with printout
    real(wp),parameter :: R = molar_gas_constant * jtocal ! GAS CONSTANT IN CALORIES/(MOLE*K) approx. 1.98726D0 
-   real(wp),parameter :: H = h_SI * 10e7_wp              ! PLANCK'S CONSTANT IN ERG-SECONDS approx. 6.626176D-27 
-   real(wp),parameter :: AK = kB_SI * 10e7_wp            ! BOLTZMANN CONSTANT IN ERG/K approx. 1.3807D-16 
+   real(wp),parameter :: H = h_SI * 1e7_wp              ! PLANCK'S CONSTANT IN ERG-SECONDS approx. 6.626176D-27 
+   real(wp),parameter :: AK = kB_SI * 1e7_wp            ! BOLTZMANN CONSTANT IN ERG/K approx. 1.3807D-16 
    real(wp),parameter :: conv3 = amutokg*1000            ! 1.6606d-24
 
    integer  :: i
