@@ -23,6 +23,7 @@ program tester
    use test_bmatrix, only : collect_bmatrix
    use test_coordinationnumber, only : collect_coordinationnumber
    use test_coulomb, only : collect_coulomb
+   use test_cube, only : collect_cube
    use test_dftd3, only : collect_dftd3
    use test_dftd4, only : collect_dftd4
    use test_detrotra, only : collect_detrotra
@@ -68,6 +69,7 @@ program tester
       new_testsuite("bmatrix", collect_bmatrix), &
       new_testsuite("coordinationnumber", collect_coordinationnumber), &
       new_testsuite("coulomb", collect_coulomb), &
+      new_testsuite("cube", collect_cube), &
       new_testsuite("dftd3", collect_dftd3), &
       new_testsuite("dftd4", collect_dftd4), &
       new_testsuite("detrotra", collect_detrotra), &
