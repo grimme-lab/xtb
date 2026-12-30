@@ -16,3 +16,17 @@
 
 subdir('api')
 subdir('unit')
+
+charge_spin_methods = {
+  'GFN0-xTB': ['--gfn', '0'],
+  'GFN1-xTB': ['--gfn', '1'],
+  'GFN2-xTB': ['--gfn', '2'],
+  'GFN-FF': ['--gfnff'],
+}
+if tblite_dep.found()
+  charge_spin_methods += {'tblite': ['--tblite']}
+endif
+foreach method, args : charge_spin_methods
+  test('Charge and spin (' + method + ')', python, suite: 'cli', env: xtbenv,
+    args: files('charge_spin.py') + [xtb_exe] + args)
+endforeach

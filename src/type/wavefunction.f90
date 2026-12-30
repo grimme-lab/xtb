@@ -17,9 +17,11 @@
 
 module xtb_type_wavefunction
    use xtb_mctc_accuracy, only : wp
+   use xtb_type_environment, only : TEnvironment
    implicit none
 
    public :: TWavefunction
+   public :: checkChargeAndSpin
 
    private
 
@@ -86,6 +88,26 @@ module xtb_type_wavefunction
    end type TWavefunction
 
 contains
+
+!> Check input bounds, using the electron count when the method has occupations.
+subroutine checkChargeAndSpin(env, uhf, source, nel)
+   type(TEnvironment), intent(inout) :: env
+   integer, intent(in) :: uhf
+   character(len=*), intent(in) :: source
+   real(wp), intent(in), optional :: nel
+
+   if (uhf < 0) then
+      call env%error("Number of unpaired electrons must be non-negative", source)
+      return
+   end if
+   if (.not. present(nel)) return
+
+   if (nel < 0.0_wp) then
+      call env%error("Molecular charge exceeds the total number of valence electrons", source)
+   else if (uhf > nel) then
+      call env%error("Number of unpaired electrons exceeds the number of valence electrons for this charge", source)
+   end if
+end subroutine checkChargeAndSpin
 
 subroutine allocate_wavefunction(self,n,nshell,nao)
    class(TWavefunction),intent(inout) :: self

@@ -59,6 +59,9 @@ module xtb_tblite_calculator
    use xtb_type_environment, only : TEnvironment
    use xtb_type_molecule, only : TMolecule, assignment(=)
    use xtb_type_restart, only : TRestart
+#if WITH_TBLITE
+   use xtb_type_wavefunction, only : checkChargeAndSpin
+#endif
    use xtb_setparam
    use xtb_fixparam
    use xtb_scanparam
@@ -503,6 +506,8 @@ subroutine newTBLiteWavefunction(env, mol, calc, chk)
       call env%error(error%message, source)
       return
    end if
+   ! The xTB guesses set nocc from tblite's Hamiltonian reference occupations.
+   if (calc%guess /= "ceh") call checkChargeAndSpin(env, mol%uhf, source, chk%tblite%nocc)
 #else
     call feature_not_implemented(env)
 #endif
@@ -540,13 +545,18 @@ subroutine singlepoint(self, env, mol, chk, printlevel, restart, &
 #if WITH_TBLITE
    type(structure_type) :: struc
    integer :: spin, charge, stat, unit, nspin, i
-   logical :: exist
+   logical :: exist, exitRun
    type(error_type), allocatable :: error
    type(context_type) :: ctx
    type(post_processing_list), allocatable :: post_proc
    real(wp) :: efix
    real(wp), allocatable :: dpmom(:), qpmom(:), wbo(:, :, :)
    character(len=:), allocatable :: wbo_label, molmom_label, lmo_label
+
+   ! Charge and spin can change after the initial guess has been made.
+   call checkChargeAndSpin(env, mol%uhf, source, sum(chk%tblite%n0at) - mol%chrg)
+   call env%check(exitRun)
+   if (exitRun) return
 
    struc = mol
    ctx%unit = env%unit
