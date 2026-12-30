@@ -30,6 +30,7 @@ module xtb_xtb_calculator
    use xtb_type_pcem
    use xtb_type_solvation, only : TSolvation
    use xtb_type_restart, only : TRestart
+   use xtb_type_wavefunction, only : checkChargeAndSpin
    use xtb_xtb_data, only : TxTBData
    use xtb_setparam
    use xtb_fixparam
@@ -259,6 +260,10 @@ subroutine singlepoint(self, env, mol, chk, printlevel, restart, &
    sigma(:, :) = 0.0_wp
    hlgap = 0.0_wp
    efix = 0.0_wp
+
+   call checkChargeAndSpin(env, mol%uhf, source, real(nint(sum(mol%z) - mol%chrg), wp))
+   call env%check(exitRun)
+   if (exitRun) return
 
    ! ------------------------------------------------------------------------
    !  actual calculation

@@ -30,6 +30,7 @@ module xtb_prog_main
    use xtb_type_param
    use xtb_type_data
    use xtb_type_environment, only: TEnvironment, init
+   use xtb_type_wavefunction, only: checkChargeAndSpin
    use xtb_prog_argparser
    use xtb_solv_state
    use xtb_setparam
@@ -540,6 +541,8 @@ contains
       mol%chrg = real(set%ichrg, wp)
    !! To assign charge
       mol%uhf = set%nalphabeta
+      call checkChargeAndSpin(env, mol%uhf, source)
+      call env%checkpoint("Invalid spin")
       call initrand
 
       call setup_summary(env%unit, mol%n, fname, xcontrol, chk%wfn, xrc)
@@ -692,6 +695,8 @@ contains
          ! Default is restricted closed-shell singlet for even number of electrons
          ! and restricted open-shell doublet for odd number of electrons
          chk%wfn%nel = nint(sum(mol%z) - mol%chrg)
+         call checkChargeAndSpin(env, mol%uhf, source, real(chk%wfn%nel, wp))
+         call env%checkpoint("Invalid charge or spin")
          if (mod(mol%uhf, 2) == mod(chk%wfn%nel, 2)) then
             ! Restricted closed-shell case
             chk%wfn%nopen = mol%uhf
@@ -729,6 +734,7 @@ contains
          call iniqshell(calc%xtbData, mol%n, mol%at, mol%z, calc%basis%nshell, chk%wfn%q, chk%wfn%qsh, set%gfn_method)
       type is (TTBLiteCalculator)
          call newTBLiteWavefunction(env, mol, calc, chk)
+         call env%checkpoint("Could not initialize tblite wavefunction")
       end select
 
       ! get CEH charges !
