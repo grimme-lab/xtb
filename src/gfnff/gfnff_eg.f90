@@ -787,10 +787,10 @@ endif
          ! Number neighbors of C/N should be > 1 for carbonyl/nitro !
          ! get needed values for Carbonyl or Nitro case
          nbnbk=0
+         atnb=0
          if (at(k).eq.8.and.sum(neigh%nb(neigh%numnb,k,:)).eq.1) then
            nbk=0
            iTr=0 ! nbk is the first neighbor of k !
-           atnb=0
            call neigh%jth_nb(n,xyz,nbk,1,k,iTr)
            ! get iTrC and cycle if out of cutoff (the cutoff used in last getTransVec call)
            iTrDum=neigh%fTrSum(iTr,iTrk)
@@ -2560,6 +2560,8 @@ subroutine abhgfnff_eg2_rnr(n,A,B,H,iTrA,iTrB,at,xyz,q,sqrab,srab,energy,gdr,par
       real*8 lp_dist !distance parameter between B and lonepair
       real*8 ralp,ralp2,rblp,rblp2,ralpprblp
       logical mask_nb(2)
+!     lone pair direction defined (false for an exactly linear nb-B-nb)
+      logical has_lp
 
 !     proportion between Rbh und Rab distance dependencies
       real*8 :: p_bh
@@ -2603,11 +2605,15 @@ subroutine abhgfnff_eg2_rnr(n,A,B,H,iTrA,iTrB,at,xyz,q,sqrab,srab,energy,gdr,par
 
       vnorm = norm2(vector)
 !     lonepair coordinates
-      if(vnorm.gt.1.d-10) then
-      lp = (xyz(1:3,B)+neigh%transVec(1:3,iTrB)) - lp_dist * ( vector / vnorm )
+!     If both neighbours are exactly opposite (linear nb-B-nb) the lone pair
+!     direction is undefined. The LP out-of-line damping is then switched off
+!     (outl_lp = 1, no LP gradient), while the neighbour damping of both
+!     neighbours is kept, as in abhgfnff_eg2new.
+      has_lp = vnorm.gt.1.d-10
+      if(has_lp) then
+         lp = (xyz(1:3,B)+neigh%transVec(1:3,iTrB)) - lp_dist * ( vector / vnorm )
       else
-      lp = xyz(1:3,B)+neigh%transVec(1:3,iTrB)
-      nbb = 0
+         lp = xyz(1:3,B)+neigh%transVec(1:3,iTrB)
       endif
 
 !     A-B distance
@@ -2634,9 +2640,15 @@ subroutine abhgfnff_eg2_rnr(n,A,B,H,iTrA,iTrB,at,xyz,q,sqrab,srab,energy,gdr,par
       ralp2 = sum( ( (xyz(1:3,A)+neigh%transVec(1:3,iTrA)) - lp(1:3) )**2 )
       ralp  = sqrt(ralp2)
       ralpprblp=ralp+rblp+1.d-12
-      expo_lp=(hblpcut/radab)*(ralpprblp/rab-1.d0)
-      ratio2_lp=exp(expo_lp)
-      outl_lp=2.d0/(1.d0+ratio2_lp)
+      if(has_lp) then
+         expo_lp=(hblpcut/radab)*(ralpprblp/rab-1.d0)
+         ratio2_lp=exp(expo_lp)
+         outl_lp=2.d0/(1.d0+ratio2_lp)
+      else
+         expo_lp=0.0d0
+         ratio2_lp=1.0d0
+         outl_lp=1.0d0
+      endif
 
 !     out-of-line damp: A...nb(B)-B
       do i=1,nbb
@@ -2735,30 +2747,33 @@ subroutine abhgfnff_eg2_rnr(n,A,B,H,iTrA,iTrB,at,xyz,q,sqrab,srab,energy,gdr,par
 !!------------------------------------------------------------------------------
 !!     angular A...LP-B term
 !!------------------------------------------------------------------------------
-!     out of line term: rab
-      tmp3 = -2.d0*lpterm*ratio2_lp*expo_lp/(1+ratio2_lp)**2/(ralpprblp-rab)
-      gi   = -tmp3 *ralpprblp/rab2
-      dg(1:3) = gi*drab(1:3)
-      ga(1:3) = ga(1:3) + dg(1:3)
-      gb(1:3) = gb(1:3) - dg(1:3)
+      gnb_lp=0.0d0
+      if(has_lp) then
+!        out of line term: rab
+         tmp3 = -2.d0*lpterm*ratio2_lp*expo_lp/(1+ratio2_lp)**2/(ralpprblp-rab)
+         gi   = -tmp3 *ralpprblp/rab2
+         dg(1:3) = gi*drab(1:3)
+         ga(1:3) = ga(1:3) + dg(1:3)
+         gb(1:3) = gb(1:3) - dg(1:3)
 
-!     out of line term: ralp,rblp
-      gi = tmp3/ralp
-      dga(1:3) = gi*dralp(1:3)
-      ga(1:3)  = ga(1:3) + dga(1:3)
-      gi = tmp3/(rblp+1.0d-12)
-      dgb(1:3) = gi*drblp(1:3)
-      gb(1:3)  = gb(1:3) - dga(1:3)
-      glp(1:3) = -dga(1:3)!-dgb(1:3)
+!        out of line term: ralp,rblp
+         gi = tmp3/ralp
+         dga(1:3) = gi*dralp(1:3)
+         ga(1:3)  = ga(1:3) + dga(1:3)
+         gi = tmp3/(rblp+1.0d-12)
+         dgb(1:3) = gi*drblp(1:3)
+         gb(1:3)  = gb(1:3) - dga(1:3)
+         glp(1:3) = -dga(1:3)!-dgb(1:3)
 
-!     neighbor part: LP
-      unit_vec=0
-      do i=1,3
-         unit_vec(i)=-1
-         gii(1:3,i) = -lp_dist * dble(nbb) * ( unit_vec/vnorm + (vector*vector(i)/sum(vector**2)**(1.5d0)) )
+!        neighbor part: LP
          unit_vec=0
-      end do
-      gnb_lp=matmul(gii,glp)
+         do i=1,3
+            unit_vec(i)=-1
+            gii(1:3,i) = -lp_dist * dble(nbb) * ( unit_vec/vnorm + (vector*vector(i)/sum(vector**2)**(1.5d0)) )
+            unit_vec=0
+         end do
+         gnb_lp=matmul(gii,glp)
+      endif
 
 !------------------------------------------------------------------------------
 !     angular A...nb(B)-B term

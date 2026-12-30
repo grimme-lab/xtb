@@ -34,6 +34,7 @@ subroutine collect_gfnff(testsuite)
       new_unittest("harmonic", test_gfnff_harmonic), &
       new_unittest("hb", test_gfnff_hb), &
       new_unittest("amide-hb-atom-order", test_hb_acidity_atom_order), &
+      new_unittest("hb-linear-acceptor", test_gfnff_hb_linear_acceptor), &
       new_unittest("gbsa", test_gfnff_gbsa), &
       new_unittest("mindless", test_gfnff_mindless_basic), &
       new_unittest("mindless-solvation", test_gfnff_mindless_solvation), &
@@ -288,6 +289,129 @@ subroutine test_hb_acidity_atom_order(error)
       end block
    enddo
 end subroutine test_hb_acidity_atom_order
+
+
+!> Hydrogen bond to an N acceptor whose two neighbours are exactly opposite
+!> (C-N-C linear, lone-pair direction undefined), with a water donor nearby.
+!> Energy and gradient must be finite and match finite differences, both at
+!> the linear geometry and slightly bent away from it (grimme-lab/xtb#1545).
+subroutine test_gfnff_hb_linear_acceptor(error)
+   use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
+   use xtb_mctc_accuracy, only : wp
+   use xtb_type_data, only : scc_results
+   use xtb_type_environment, only : TEnvironment, init
+   use xtb_type_molecule, only : TMolecule, init
+   use xtb_type_restart, only : TRestart
+   use xtb_gfnff_calculator, only : TGFFCalculator, newGFFCalculator
+   type(error_type), allocatable, intent(out) :: error
+   integer, parameter :: nat = 12
+   integer, parameter :: at(nat) = [7,6,6,1,1,1,1,1,1,8,1,1]
+   ! Coordinates in bohr; N at the origin, C-N-C along x, donor H along +y.
+   real(wp), parameter :: xyz0(3,nat) = reshape([ &
+      &  0.00_wp,  0.00_wp,  0.00_wp, &
+      & -2.60_wp,  0.00_wp,  0.00_wp, &
+      &  2.60_wp,  0.00_wp,  0.00_wp, &
+      & -3.29_wp,  1.94_wp,  0.00_wp, &
+      & -3.29_wp, -0.97_wp,  1.68_wp, &
+      & -3.29_wp, -0.97_wp, -1.68_wp, &
+      &  3.29_wp,  1.94_wp,  0.00_wp, &
+      &  3.29_wp, -0.97_wp,  1.68_wp, &
+      &  3.29_wp, -0.97_wp, -1.68_wp, &
+      &  0.00_wp,  5.50_wp,  0.00_wp, &
+      &  0.00_wp,  3.70_wp,  0.00_wp, &
+      &  0.00_wp,  5.95_wp,  1.75_wp], [3,nat])
+   real(wp), parameter :: step = 1.0e-5_wp, thr = 1.0e-6_wp
+   type(TEnvironment) :: env
+   type(TMolecule) :: mol
+   type(TRestart) :: chk
+   type(TGFFCalculator) :: calc
+   type(scc_results) :: res
+   real(wp) :: xyz(3,nat), energy, er, el, sigma(3,3), gap, numg
+   real(wp) :: gradient(3,nat), gdum(3,nat)
+   integer :: pass, iat, ic, i
+   logical :: failed, found
+
+   call init(env)
+   call init(mol, at, xyz0)
+   call newGFFCalculator(env, mol, calc, '---', .false.)
+   call env%check(failed)
+   call check_(error, .not.failed)
+   if (allocated(error)) return
+   ! N must be an acceptor with exactly two neighbours (abhgfnff_eg2_rnr path)
+   call check_(error, sum(calc%neigh%nb(calc%neigh%numnb,1,:)), 2)
+   if (allocated(error)) return
+
+   do pass = 1, 3
+      xyz = xyz0
+      ! pass 2: tiny nonzero vnorm <= 1e-10 (still has_lp = .false.)
+      ! pass 3: off-axis bend (has_lp = .true., exercises full LP Jacobian)
+      if (pass == 2) xyz(2,1) = 2.5e-11_wp
+      if (pass == 3) then
+         xyz(2,1) = 0.05_wp
+         xyz(3,1) = 0.05_wp
+      end if
+      mol%xyz = xyz
+      call calc%singlepoint(env, mol, chk, 0, .false., energy, gradient, sigma, &
+         & gap, res)
+      call env%check(failed)
+      call check_(error, .not.failed)
+      if (allocated(error)) return
+      call check_(error, ieee_is_finite(energy))
+      if (allocated(error)) return
+      call check_(error, all(ieee_is_finite(gradient)))
+      if (allocated(error)) return
+      ! the N...H-O hydrogen bond must be evaluated
+      found = .false.
+      do i = 1, chk%nlist%nhb2
+         if (chk%nlist%hblist2(2,i) == 1 .and. chk%nlist%hblist2(1,i) == 10 &
+            & .and. chk%nlist%hblist2(3,i) == 11) found = .true.
+      end do
+      call check_(error, found, "N...H-O hydrogen bond not in the list")
+      if (allocated(error)) return
+      call check_(error, res%e_hb < -1.0e-4_wp, "N...H-O hydrogen bond energy missing")
+      if (allocated(error)) return
+
+      do iat = 1, nat
+         ! When has_lp is .false. (passes 1 and 2) moving N or a single C
+         ! crosses into has_lp = .true., so only the other atoms are displaced
+         ! (the symmetric C-N-C stretch is checked below).
+         if (pass <= 2 .and. iat <= 3) cycle
+         do ic = 1, 3
+            mol%xyz = xyz
+            mol%xyz(ic,iat) = xyz(ic,iat) + step
+            call calc%singlepoint(env, mol, chk, 0, .false., er, gdum, sigma, &
+               & gap, res)
+            mol%xyz(ic,iat) = xyz(ic,iat) - step
+            call calc%singlepoint(env, mol, chk, 0, .false., el, gdum, sigma, &
+               & gap, res)
+            numg = (er - el) / (2*step)
+            call check_(error, gradient(ic,iat), numg, thr=thr)
+            if (allocated(error)) then
+               write(*,'(a,i0,a,i0,a,i0,2es20.10)') "pass ", pass, " atom ", iat, &
+                  & " dir ", ic, gradient(ic,iat), numg
+               return
+            end if
+         end do
+      end do
+
+      if (pass <= 2) then
+         ! symmetric C-N-C stretch keeps vnorm below threshold
+         mol%xyz = xyz
+         mol%xyz(1,2) = xyz(1,2) - step
+         mol%xyz(1,3) = xyz(1,3) + step
+         call calc%singlepoint(env, mol, chk, 0, .false., er, gdum, sigma, &
+            & gap, res)
+         mol%xyz(1,2) = xyz(1,2) + step
+         mol%xyz(1,3) = xyz(1,3) - step
+         call calc%singlepoint(env, mol, chk, 0, .false., el, gdum, sigma, &
+            & gap, res)
+         numg = (er - el) / (2*step)
+         call check_(error, gradient(1,3) - gradient(1,2), numg, thr=thr)
+         if (allocated(error)) return
+      end if
+   end do
+
+end subroutine test_gfnff_hb_linear_acceptor
 
 
 subroutine test_gfnff_hb(error)
